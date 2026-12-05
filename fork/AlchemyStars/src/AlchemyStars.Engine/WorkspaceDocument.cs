@@ -102,7 +102,7 @@ public sealed class WorkspaceQcSettings
     public string ModelPath { get; set; } = string.Empty;
     public string MaterialsPath { get; set; } = string.Empty;
     public string PrintName { get; set; } = string.Empty;
-    public int Target { get; set; }
+    public int Target { get; set; } = (int)QcTarget.MwBase;
     public int MwLayout { get; set; }
     public float WalkScale { get; set; } = 1;
     public float JogScale { get; set; } = 1;

@@ -86,8 +86,11 @@ public sealed class WorkspaceProjectStore
         document.OutputFormat = OutputFormats.Normalize(document.OutputFormat);
         document.Parts ??= [];
         document.Animations ??= [];
+        document.Qc ??= new();
+        document.Qc.Attachments ??= [];
         if (document.Parts.Any(part => part is null) || document.Animations.Any(animation => animation is null)
-            || document.DualAnimations.Any(animation => animation is null))
+            || document.DualAnimations.Any(animation => animation is null)
+            || document.Qc.Attachments.Any(path => path is null))
             throw new InvalidDataException("Project collections cannot contain null entries.");
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (var animation in document.Animations)

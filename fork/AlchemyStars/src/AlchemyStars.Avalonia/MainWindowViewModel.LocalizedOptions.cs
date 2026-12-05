@@ -15,6 +15,8 @@ public sealed partial class MainWindowViewModel
     public IReadOnlyList<LocalizedOption> WeaponFollowOptions { get; private set; } = [];
     public IReadOnlyList<LocalizedOption> DualModeOptions { get; private set; } = [];
     public IReadOnlyList<LocalizedOption> OutputUpAxes { get; private set; } = [];
+    public IReadOnlyList<LocalizedOption> QcMwLayoutOptions { get; private set; } = [];
+    public IReadOnlyList<LocalizedOption> QcSubCategoryOptions { get; private set; } = [];
 
     private void InitializeLocalizedOptions()
     {
@@ -23,6 +25,8 @@ public sealed partial class MainWindowViewModel
         WeaponFollowOptions = Text.WeaponFollowModes.Select(label => new LocalizedOption(label)).ToArray();
         DualModeOptions = Text.DualModes.Select(label => new LocalizedOption(label)).ToArray();
         OutputUpAxes = [new(Text.KeepSceneAxis), new("Z-up"), new("Y-up")];
+        QcMwLayoutOptions = [new(Text.QcMwLayoutOfficial), new(Text.QcMwLayoutSingle)];
+        QcSubCategoryOptions = [new(Text.QcSubCategoryAuto), .. MwBaseLua.SubCategories.Select(label => new LocalizedOption(label))];
     }
 
     private void RefreshLocalizedOptions()
@@ -32,6 +36,10 @@ public sealed partial class MainWindowViewModel
         Refresh(WeaponFollowOptions, Text.WeaponFollowModes);
         Refresh(DualModeOptions, Text.DualModes);
         OutputUpAxes[0].Label = Text.KeepSceneAxis;
+        QcMwLayoutOptions[0].Label = Text.QcMwLayoutOfficial;
+        QcMwLayoutOptions[1].Label = Text.QcMwLayoutSingle;
+        QcSubCategoryOptions[0].Label = Text.QcSubCategoryAuto;
+        OnPropertyChanged(nameof(QcTargetHelp));
         RefreshCodLocalizedOptions();
         static void Refresh(IReadOnlyList<LocalizedOption> options, string[] labels)
         {

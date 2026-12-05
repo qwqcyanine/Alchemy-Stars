@@ -42,11 +42,9 @@ public sealed partial class MainWindowViewModel
     public int QcTargetIndex { get => qcTargetIndex; set { qcTargetIndex = Math.Clamp(value, 0, 1); OnPropertyChanged(); OnPropertyChanged(nameof(QcTargetHelp)); OnPropertyChanged(nameof(QcIsMwBase)); } }
     private int qcMwLayoutIndex;
     public bool QcIsMwBase => qcTargetIndex == 0;
-    public string[] QcMwLayoutOptions => [Text.QcMwLayoutOfficial, Text.QcMwLayoutSingle];
     public int QcMwLayoutIndex { get => qcMwLayoutIndex; set { qcMwLayoutIndex = Math.Clamp(value, 0, 1); OnPropertyChanged(); } }
     // 0 = detect from the CoD class segment of the receiver name (sm_ -> Submachine Guns).
     private int qcSubCategoryIndex;
-    public string[] QcSubCategoryOptions => [Text.QcSubCategoryAuto, .. MwBaseLua.SubCategories];
     public int QcSubCategoryIndex { get => qcSubCategoryIndex; set { qcSubCategoryIndex = Math.Clamp(value, 0, MwBaseLua.SubCategories.Length); OnPropertyChanged(); } }
     private string QcSubCategoryValue => QcSubCategoryIndex > 0 ? MwBaseLua.SubCategories[QcSubCategoryIndex - 1] : "";
     private double qcWalkScale = 1, qcJogScale = 1, qcSprintScale = 0.5, qcSuperSprintScale = 0.5;

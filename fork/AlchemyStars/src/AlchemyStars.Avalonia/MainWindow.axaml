@@ -102,7 +102,7 @@
           <Button Classes="toolbar" Click="SaveProjectAsClick" ToolTip.Tip="{Binding Text.SaveProjectAsShortcut}" AutomationProperties.Name="{Binding Text.SaveProjectAs}">
             <local:ThemedIcon Classes="product-icon" Glyph="save-as" IsHitTestVisible="False" Width="24" Height="24" />
           </Button>
-          <Border Width="1" Height="28" Background="{DynamicResource AlchemyBorderBrush}" Margin="6,0" />
+          <Border Width="1" Height="28" Background="{DynamicResource AlchemyBorderBrush}" Margin="6,0" IsVisible="{Binding !IsQcPage}" />
           <Panel Classes="workbench-only" IsEnabled="{Binding HasSelectedDual}">
             <Button Classes="secondary" IsVisible="{Binding IsDualPage}" Click="BuildPreviewClick"
                     AutomationProperties.Name="{Binding Text.DualBuildPreview}" ToolTip.Tip="{Binding Text.BuildPreview}">
@@ -237,7 +237,7 @@
     </Grid>
     <local:DualWieldView x:Name="DualWorkspace" Grid.Column="1" Grid.Row="1" IsVisible="{Binding IsDualPage}" />
     <local:CodWeaponDbView x:Name="CodDbWorkspace" Grid.Column="1" Grid.Row="1" IsVisible="{Binding IsCodWeaponDbPage}" />
-    <local:QcGeneratorView Grid.Column="1" Grid.Row="1" IsVisible="{Binding IsQcPage}" />
+    <local:QcGeneratorView x:Name="QcWorkspace" Grid.Column="1" Grid.Row="1" IsVisible="{Binding IsQcPage}" />
     <local:ModelMergerView x:Name="ModelMergerWorkspace" Grid.Column="1" Grid.Row="1" IsVisible="{Binding IsModelMergerPage}" />
     <!-- Settings workspace -->
     <ScrollViewer Grid.Column="1" Grid.Row="1" IsVisible="{Binding IsSettingsPage}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">

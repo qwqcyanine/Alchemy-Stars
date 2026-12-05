@@ -225,7 +225,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IDispo
         }
     }
     public bool HasSelectedLayer => SelectedLayer is not null;
-    public WorkspacePage SelectedPage { get => selectedPage; private set { selectedPage = value; if (value is WorkspacePage.Settings or WorkspacePage.About or WorkspacePage.CodWeaponDb or WorkspacePage.ModelMerger) Preview.Pause(); OnPropertyChanged(); RaisePageState(); } }
+    public WorkspacePage SelectedPage { get => selectedPage; private set { selectedPage = value; if (value is WorkspacePage.Settings or WorkspacePage.About or WorkspacePage.CodWeaponDb or WorkspacePage.ModelMerger or WorkspacePage.QcGenerator) Preview.Pause(); OnPropertyChanged(); RaisePageState(); } }
     public bool IsAnimationsPage => SelectedPage == WorkspacePage.Animations;
     public bool IsModelPartsPage => SelectedPage == WorkspacePage.ModelParts;
     public bool IsSettingsPage => SelectedPage == WorkspacePage.Settings;
