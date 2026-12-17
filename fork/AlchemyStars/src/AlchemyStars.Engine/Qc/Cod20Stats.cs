@@ -17,7 +17,11 @@ public sealed partial class Cod20Stats
     /// <param name="RangeM">Damage band ends in meters (0 = unused).</param>
     /// <param name="RecoilVertical">Mean of the 12 vertical recoil stages (CoD units).</param>
     public sealed record Weapon(string Name, int[] Damage, float[] RangeM, float Rpm, int AdsMs, float HipSpreadMax,
-        float GunKick, float RecoilVertical, float Head, float Leg)
+        float GunKick, float RecoilVertical, float Head, float Leg,
+        int ClipSize = 0, string DisplayName = "", string FireType = "", int BurstCount = 0,
+        float PenetrateMult = 1f, int ShotCount = 1, float AdsSpread = 0f, float MoveSpeedScale = 1f,
+        string WeapClass = "", float HipSpreadMin = 0f, string[]? AllowedViewModels = null, float AdsZoomFov = 0f,
+        int PenetrateType = -1, string[]? Attachments = null, int MaxAmmo = 0)
     {
         /// <summary>Attachment keys of this weapon: jup_jp03_sm_pmike_mp -> jup_jp03_sm_pmike_.</summary>
         public string Prefix => Name.EndsWith("_mp", StringComparison.Ordinal) ? Name[..^2] : Name + "_";
@@ -31,6 +35,7 @@ public sealed partial class Cod20Stats
     private readonly Dictionary<string, Dictionary<string, float>> mods = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<(string Name, int Clip)> magazines = [];
     private readonly Dictionary<ulong, string> localize = [];
+    private readonly Dictionary<string, string> plainLocalize = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> reticlePreviews = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> blueprintNames = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> blueprintKeys = new(StringComparer.OrdinalIgnoreCase);
@@ -49,20 +54,68 @@ public sealed partial class Cod20Stats
         using var json = JsonDocument.Parse(File.ReadAllBytes(file));
         var stats = new Cod20Stats { folder = Path.GetDirectoryName(file)! };
         var root = json.RootElement;
+        var attViewModels = LoadAttachmentViewModels(stats.folder);
         foreach (var item in root.GetProperty("weapons").EnumerateArray())
         {
             if (item.GetProperty("rpm").ValueKind != JsonValueKind.Number) continue;
-            static float F(JsonElement e, string key) => e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetSingle() : 0;
+            static float F(JsonElement e, string key, float fallback = 0) => e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetSingle() : fallback;
+            static int I(JsonElement e, string key, int fallback = 0) => e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt32() : fallback;
+            static string S(JsonElement e, string key) => e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
             var stages = item.TryGetProperty("recoil_v_stages", out var s) && s.ValueKind == JsonValueKind.Array
                 ? s.EnumerateArray().Select(v => v.GetSingle()).ToArray() : [];
             var loc = item.TryGetProperty("locdmg", out var l) && l.ValueKind == JsonValueKind.Object ? l : default;
-            float Loc(string key) => loc.ValueKind == JsonValueKind.Object ? F(loc, key) : 1;
+            float Loc(string key) => loc.ValueKind == JsonValueKind.Object ? F(loc, key, 1) : 1;
+            static bool KeepViewModel(string vm) =>
+                vm.Length > 0
+                && !vm.StartsWith("cosmetic_", StringComparison.OrdinalIgnoreCase)
+                && !vm.Contains("invis", StringComparison.OrdinalIgnoreCase);
+
+            string[]? allowedViewModels = null;
+            if (item.TryGetProperty("allowed_view_models", out var avm) && avm.ValueKind == JsonValueKind.Array)
+            {
+                allowedViewModels = avm.EnumerateArray()
+                    .Where(v => v.ValueKind == JsonValueKind.String)
+                    .Select(v => v.GetString()!)
+                    .Where(KeepViewModel)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+            }
+            else if (attViewModels.Count > 0 && item.TryGetProperty("attachments", out var attsArr) && attsArr.ValueKind == JsonValueKind.Array)
+            {
+                allowedViewModels = attsArr.EnumerateArray()
+                    .Where(v => v.ValueKind == JsonValueKind.String)
+                    .Select(v => v.GetString() ?? "")
+                    .Where(an => an.Length > 0 && !an.StartsWith("cos_", StringComparison.OrdinalIgnoreCase))
+                    .Select(an => attViewModels.GetValueOrDefault(an, ""))
+                    .Where(KeepViewModel)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+            }
+
             var name = item.GetProperty("name").GetString()!;
             stats.weapons[name] = new(name,
                 [.. item.GetProperty("damage").EnumerateArray().Select(v => v.GetInt32())],
                 [.. item.GetProperty("range_m").EnumerateArray().Select(v => v.GetSingle())],
                 F(item, "rpm"), (int)F(item, "ads_ms"), F(item, "hip_spread_max"), F(item, "gun_kick"),
-                stages.Length > 0 ? stages.Average() : 0, Loc("head"), Loc("r_leg_upper"));
+                stages.Length > 0 ? stages.Average() : 0, Loc("head"), Loc("r_leg_upper"),
+                ClipSize: I(item, "clip_size"),
+                DisplayName: S(item, "display_name"),
+                FireType: S(item, "fire_type"),
+                BurstCount: I(item, "burst_count"),
+                PenetrateMult: F(item, "penetrate_mult", 1f) is > 0 and var pm ? pm : 1f,
+                ShotCount: Math.Max(1, I(item, "shot_count", 1)),
+                AdsSpread: F(item, "ads_spread"),
+                MoveSpeedScale: F(item, "move_speed_scale", 1f) is > 0 and var ms ? ms : 1f,
+                WeapClass: S(item, "weap_class"),
+                HipSpreadMin: F(item, "hip_spread_min"),
+                AllowedViewModels: allowedViewModels,
+                AdsZoomFov: F(item, "ads_zoom_fov"),
+                PenetrateType: I(item, "penetrate_type", -1),
+                Attachments: item.TryGetProperty("attachments", out var attList) && attList.ValueKind == JsonValueKind.Array
+                    ? attList.EnumerateArray().Where(v => v.ValueKind == JsonValueKind.String).Select(v => v.GetString()!)
+                        .Where(a => !a.StartsWith("cos_", StringComparison.OrdinalIgnoreCase)).Distinct().ToArray()
+                    : null,
+                MaxAmmo: I(item, "max_ammo"));
         }
         foreach (var item in root.GetProperty("magazines").EnumerateArray())
             stats.magazines.Add((item.GetProperty("name").GetString()!, item.GetProperty("clip").GetInt32()));
@@ -80,14 +133,17 @@ public sealed partial class Cod20Stats
                         stats.blueprintNames.TryAdd(model, title);
                         stats.blueprintKeys.TryAdd(model, item.Name);
                     }
-        // The dump's English strings ({"#hash_<fnv>": text}), for attachment display names.
+        // The dump's English strings ({"#hash_<fnv>": text} or plain keys), for attachment display names.
         var strings = LocalizeFile(Path.GetDirectoryName(file)!);
         if (strings is not null)
         {
+            var raw = File.ReadAllText(strings);
             // Not strict JSON (raw control characters in some strings): read it line by line like the dump's tools/loc.py.
-            foreach (Match line in LocalizeLine().Matches(File.ReadAllText(strings)))
+            foreach (Match line in LocalizeLine().Matches(raw))
                 if (ulong.TryParse(line.Groups[1].ValueSpan, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var hash))
                     stats.localize[hash] = Regex.Unescape(line.Groups[2].Value).Trim();
+            foreach (Match line in PlainLocalizeLine().Matches(raw))
+                stats.plainLocalize.TryAdd(line.Groups[1].Value, Regex.Unescape(line.Groups[2].Value).Trim());
         }
         return stats;
     }
@@ -98,9 +154,34 @@ public sealed partial class Cod20Stats
     /// <summary>Stable blueprint asset key; unlike display names, it distinguishes identically named blueprints.</summary>
     public string? BlueprintKey(string model) => blueprintKeys.GetValueOrDefault(model);
 
-    /// <summary>The MP weapon of a CoD token (sm_pmike -> jup_jp03_sm_pmike_mp).</summary>
-    public Weapon? Find(string token) =>
-        weapons.Values.Where(w => w.Name.EndsWith($"_{token}_mp", StringComparison.OrdinalIgnoreCase)).OrderBy(w => w.Name.Length).FirstOrDefault();
+    /// <summary>The MP weapon of a CoD token (sm_pmike -> jup_jp03_sm_pmike_mp, iw7_nv4 -> iw7_m4_mp).</summary>
+    public Weapon? Find(string token)
+    {
+        if (string.IsNullOrWhiteSpace(token)) return null;
+        token = token.Trim();
+        var byEnd = weapons.Values
+            .Where(w => w.Name.EndsWith($"_{token}_mp", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(w => w.Name.Length)
+            .FirstOrDefault();
+        if (byEnd is not null) return byEnd;
+        if (weapons.TryGetValue(token, out var exact)) return exact;
+        if (weapons.TryGetValue(token + "_mp", out var exactMp)) return exactMp;
+        var bare = StripGamePrefix(token);
+        return weapons.Values
+            .Where(w => w.DisplayName.Equals(token, StringComparison.OrdinalIgnoreCase)
+                || w.DisplayName.Equals(bare, StringComparison.OrdinalIgnoreCase)
+                || w.Name.Equals($"iw7_{bare}_mp", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(w => w.Name.Length)
+            .FirstOrDefault();
+    }
+
+    private static string StripGamePrefix(string token)
+    {
+        foreach (var prefix in new[] { "iw7_", "cod13_", "cw_" })
+            if (token.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                return token[prefix.Length..];
+        return token;
+    }
 
     /// <summary>
     /// Modifiers of one of the weapon's own parts. Barrels/stocks/grips use the CoD part name (bar_long); magazines are
@@ -157,11 +238,15 @@ public sealed partial class Cod20Stats
 
     private string? Lookup(string key)
     {
+        if (plainLocalize.TryGetValue(key, out var plain) && plain.Length > 0) return plain;
         var hash = 0x47F5817A5EF961BAUL;
         foreach (var c in Encoding.UTF8.GetBytes(key.ToLowerInvariant())) hash = (hash ^ c) * 0x100000001B3UL;
         return localize.TryGetValue(hash, out var name) || localize.TryGetValue(hash & 0x7FFFFFFFFFFFFFFFUL, out name)
             ? name.Length > 0 ? name : null : null;
     }
+
+    [GeneratedRegex("^\\s*\"([^#\"\\\\][^\"\\\\]*)\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"\\s*,?\\s*$", RegexOptions.Multiline)]
+    private static partial Regex PlainLocalizeLine();
 
     /// <summary>
     /// Menu preview image of a sight's ADS reticle (jup_reflex02 -> jup_ui_reticle_reflex02), or null. Model tokens differ
@@ -174,6 +259,31 @@ public sealed partial class Cod20Stats
         foreach (var name in new[] { token, bare, bare + "_tall" }.Concat(CodFolders.GamePrefixes.SelectMany(g => new[] { $"{g}_{token}", $"{g}_{plain}" })))
             if (reticlePreviews.TryGetValue(name, out var preview)) return preview;
         return null;
+    }
+
+    private static Dictionary<string, string> LoadAttachmentViewModels(string folder)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var path = Path.Combine(folder, "iw7_attachments.json");
+        if (!File.Exists(path)) return map;
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllBytes(path));
+            var arr = doc.RootElement.ValueKind == JsonValueKind.Array ? doc.RootElement
+                : doc.RootElement.TryGetProperty("attachments", out var nested) && nested.ValueKind == JsonValueKind.Array ? nested
+                : default;
+            if (arr.ValueKind != JsonValueKind.Array) return map;
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (!item.TryGetProperty("name", out var nEl) || nEl.ValueKind != JsonValueKind.String) continue;
+                if (!item.TryGetProperty("view_model", out var vmEl) || vmEl.ValueKind != JsonValueKind.String) continue;
+                var name = nEl.GetString() ?? "";
+                var vm = vmEl.GetString() ?? "";
+                if (name.Length > 0 && vm.Length > 0) map[name] = vm;
+            }
+        }
+        catch (JsonException) { }
+        return map;
     }
 
     private static string? StatsFile(string folder) =>
@@ -200,10 +310,35 @@ public sealed partial class Cod20Stats
 
     /// <summary>Modifiers of a shared CoD attachment (jup_grip_vert_01); empty when CoD changes nothing.</summary>
     public IReadOnlyDictionary<string, float> Mods(string attachment) =>
-        mods.TryGetValue(attachment, out var values) ? values : new Dictionary<string, float>();
+        TryResolveMods(attachment, out var values) ? values : new Dictionary<string, float>();
 
     /// <summary>Whether CoD lists the attachment at all (a shared part without an entry keeps its hand-written stats).</summary>
-    public bool Knows(string attachment) => mods.ContainsKey(attachment);
+    public bool Knows(string attachment) => TryResolveMods(attachment, out _);
+
+    private bool TryResolveMods(string attachment, out Dictionary<string, float> values)
+    {
+        if (mods.TryGetValue(attachment, out values!)) return true;
+        var norm = NormalizeIw7Attachment(attachment);
+        if (norm.Length > 0 && mods.TryGetValue(norm, out values!)) return true;
+        if (norm.Length > 0 && mods.TryGetValue(norm + "_camo", out values!)) return true;
+        values = null!;
+        return false;
+    }
+
+    private static string NormalizeIw7Attachment(string token)
+    {
+        var t = token.ToLowerInvariant();
+        if (t.StartsWith("att_cod_", StringComparison.Ordinal)) t = t["att_cod_".Length..];
+        if (t.EndsWith("_camo", StringComparison.Ordinal)) t = t[..^"_camo".Length];
+        if (t.EndsWith("_base", StringComparison.Ordinal)) t = t[..^"_base".Length];
+        if (t.EndsWith("_4", StringComparison.Ordinal)) t = t[..^"_4".Length];
+        if (t.Contains("foregrip", StringComparison.Ordinal)) return "grip";
+        if (t.Contains("silencer", StringComparison.Ordinal) || t.Contains("suppressor", StringComparison.Ordinal)) return "silencer";
+        if (t.Contains("acog", StringComparison.Ordinal)) return "acog";
+        if (t.Contains("elo", StringComparison.Ordinal)) return "elo";
+        if (t.Contains("reflex", StringComparison.Ordinal)) return "reflex";
+        return t;
+    }
 
     /// <summary>
     /// MW Base ATTACHMENT:Stats lines for CoD modifier scales. Speeds are Fps (MW Base time = Length*30/Fps): ADS speed

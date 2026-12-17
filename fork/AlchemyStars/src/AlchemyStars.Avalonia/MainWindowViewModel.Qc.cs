@@ -9,6 +9,8 @@ public sealed partial class MainWindowViewModel
     private string qcModelName = "", qcMaterialsPath = "", qcPrintName = "", qcAutoPrintName = "", qcLog = "";
     private string? qcSelectedAttachment;
     public bool IsQcPage => SelectedPage == WorkspacePage.QcGenerator;
+    public bool IsLegacyQcPage => SelectedPage == WorkspacePage.LegacyQcGenerator;
+    public bool IsAnyQcPage => IsQcPage || IsLegacyQcPage;
     // The model merger works on folders; the QC page saves its inputs in the project file.
     public bool ShowsProjectToolbar => !IsModelMergerPage;
     public string QcHandsFile { get => qcHandsFile; set { qcHandsFile = value ?? ""; OnPropertyChanged(); } }
@@ -39,9 +41,27 @@ public sealed partial class MainWindowViewModel
     public string QcLog { get => qcLog; private set { qcLog = value; OnPropertyChanged(); } }
     private int qcTargetIndex;
     public string[] QcTargetOptions => ["MW Base (Modern Wokefare)", "ARC9"];
-    public int QcTargetIndex { get => qcTargetIndex; set { qcTargetIndex = Math.Clamp(value, 0, 1); OnPropertyChanged(); OnPropertyChanged(nameof(QcTargetHelp)); OnPropertyChanged(nameof(QcIsMwBase)); } }
+    public int QcTargetIndex
+    {
+        get => qcTargetIndex;
+        set
+        {
+            qcTargetIndex = Math.Clamp(value, 0, 1);
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(QcTargetHelp));
+            OnPropertyChanged(nameof(QcIsMwBase));
+            OnPropertyChanged(nameof(QcIsArc9));
+            OnPropertyChanged(nameof(QcShowCategory));
+            OnPropertyChanged(nameof(QcCategoryLabel));
+            OnPropertyChanged(nameof(QcCategoryPlaceholder));
+        }
+    }
     private int qcMwLayoutIndex;
     public bool QcIsMwBase => qcTargetIndex == 0;
+    public bool QcIsArc9 => qcTargetIndex == 1;
+    public bool QcShowCategory => QcIsArc9;
+    public string QcCategoryLabel => Text.QcCategory;
+    public string QcCategoryPlaceholder => "ARC9 - MW2023";
     public int QcMwLayoutIndex { get => qcMwLayoutIndex; set { qcMwLayoutIndex = Math.Clamp(value, 0, 1); OnPropertyChanged(); } }
     // 0 = detect from the CoD class segment of the receiver name (sm_ -> Submachine Guns).
     private int qcSubCategoryIndex;
@@ -49,11 +69,13 @@ public sealed partial class MainWindowViewModel
     private string QcSubCategoryValue => QcSubCategoryIndex > 0 ? MwBaseLua.SubCategories[QcSubCategoryIndex - 1] : "";
     private double qcWalkScale = 1, qcJogScale = 1, qcSprintScale = 0.5, qcSuperSprintScale = 0.5;
     private bool qcConvertMaterials = true;
+    private bool qcSurfaceGgx;
     private bool qcIncludeHands;
     public bool QcIncludeHands { get => qcIncludeHands; set { qcIncludeHands = value; OnPropertyChanged(); } }
     private int qcMaterialSizeIndex = 1;
     private static readonly int[] QcMaterialSizes = [1024, 2048, 4096];
     public bool QcConvertMaterials { get => qcConvertMaterials; set { qcConvertMaterials = value; OnPropertyChanged(); } }
+    public bool QcSurfaceGgx { get => qcSurfaceGgx; set { qcSurfaceGgx = value; OnPropertyChanged(); } }
     public string[] QcMaterialSizeOptions => ["1024", "2048", "4096"];
     public int QcMaterialSizeIndex { get => qcMaterialSizeIndex; set { qcMaterialSizeIndex = Math.Clamp(value, 0, 2); OnPropertyChanged(); } }
     public double QcWalkScale { get => qcWalkScale; set { qcWalkScale = Math.Clamp(value, 0, 1.5); OnPropertyChanged(); } }
@@ -199,7 +221,7 @@ public sealed partial class MainWindowViewModel
         ModelPath = QcModelName, MaterialsPath = QcMaterialsPath, PrintName = QcPrintName, Target = QcTargetIndex + 1, MwLayout = QcMwLayoutIndex, SubCategory = QcSubCategoryValue, Category = QcCategory,
         TriviaManufacturer = QcTriviaManufacturer, TriviaCaliber = QcTriviaCaliber, TriviaCountry = QcTriviaCountry, TriviaWeight = QcTriviaWeight,
         WalkScale = (float)QcWalkScale, JogScale = (float)QcJogScale, SprintScale = (float)QcSprintScale, SuperSprintScale = (float)QcSuperSprintScale,
-        ConvertMaterials = QcConvertMaterials, MaterialMaxSize = QcMaterialSizes[QcMaterialSizeIndex], IncludeHands = QcIncludeHands,
+        ConvertMaterials = QcConvertMaterials, SurfaceGgx = QcSurfaceGgx, MaterialMaxSize = QcMaterialSizes[QcMaterialSizeIndex], IncludeHands = QcIncludeHands,
     };
 
     private void LoadQcFromWorkspace()
@@ -219,7 +241,7 @@ public sealed partial class MainWindowViewModel
         QcTriviaManufacturer = qc.TriviaManufacturer ?? ""; QcTriviaCaliber = qc.TriviaCaliber ?? ""; QcTriviaCountry = qc.TriviaCountry ?? ""; QcTriviaWeight = qc.TriviaWeight ?? "";
         OnPropertyChanged(nameof(QcTriviaManufacturer)); OnPropertyChanged(nameof(QcTriviaCaliber)); OnPropertyChanged(nameof(QcTriviaCountry)); OnPropertyChanged(nameof(QcTriviaWeight));
         QcWalkScale = qc.WalkScale; QcJogScale = qc.JogScale; QcSprintScale = qc.SprintScale; QcSuperSprintScale = qc.SuperSprintScale;
-        QcConvertMaterials = qc.ConvertMaterials; QcIncludeHands = qc.IncludeHands; QcMaterialSizeIndex = Math.Max(0, Array.IndexOf(QcMaterialSizes, qc.MaterialMaxSize));
+        QcConvertMaterials = qc.ConvertMaterials; QcSurfaceGgx = qc.SurfaceGgx; QcIncludeHands = qc.IncludeHands; QcMaterialSizeIndex = Math.Max(0, Array.IndexOf(QcMaterialSizes, qc.MaterialMaxSize));
         QcLog = "";
     }
 
@@ -260,7 +282,7 @@ public sealed partial class MainWindowViewModel
                 // The attachment pack's CoD source: each grip there gets its own left-hand pose on this weapon.
                 GripDirectory: QcAttachmentSource.Trim(), StatsFile: QcStatsFolder.Trim(), IconDirectory: QcIconFolder.Trim(),
                 BlueprintDirectory: QcBlueprintFolder.Trim(), BlueprintFilled: blueprintFilled, SubCategory: QcSubCategoryValue, Category: QcCategory.Trim(),
-                Trivia: new(QcTriviaManufacturer, QcTriviaCaliber, QcTriviaCountry, QcTriviaWeight));
+                Trivia: new(QcTriviaManufacturer, QcTriviaCaliber, QcTriviaCountry, QcTriviaWeight), SurfaceGgx: QcSurfaceGgx);
             QcProjectResult result;
             try { result = await Task.Run(() => QcProjectGenerator.Generate(request)); }
             finally { try { if (Directory.Exists(ammoStaging)) Directory.Delete(ammoStaging, true); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
@@ -297,7 +319,7 @@ public sealed partial class MainWindowViewModel
             var request = new MwAttachmentPackRequest(
                 Directory.GetFiles(QcAttachmentSource, "*_LOD0.cast", SearchOption.AllDirectories).Where(QcProjectGenerator.IsAttachmentPackCast).ToArray(),
                 QcReticleFolder.Trim(), QcAttachmentPackOutput.Trim(), QcMaterialSizes[QcMaterialSizeIndex], QcStatsFolder.Trim(), QcIconFolder.Trim(),
-                Target: (QcTarget)(QcTargetIndex + 1));
+                Target: (QcTarget)(QcTargetIndex + 1), SurfaceGgx: QcSurfaceGgx);
             var result = await Task.Run(() => QcProjectGenerator.GenerateAttachmentPack(request));
             QcLog = $"{Text.QcAttachmentPackDone} ({result.Qcs.Count} QC, {result.LuaFiles.Count} lua)\n\n{string.Join("\n", result.Qcs)}\n\n{string.Join("\n", result.LuaFiles)}\n\n{string.Join("\n", result.Log)}";
             FooterStatus = Text.QcAttachmentPackDone;
@@ -312,6 +334,7 @@ public sealed partial class UiText
     public string QcMaterials => L("贴图（VMT/VTF）", "Materials (VMT/VTF)");
     public string QcIncludeHands => L("导出手臂网格（bodygroup \"hands\"，仅供 HLMV++ 预览手部动画；发布时关闭，游戏里用 c_hands）", "Export hands mesh (bodygroup \"hands\", for previewing hand animation in HLMV++; turn off for release, games use c_hands)");
     public string QcConvertMaterials => L("自动转换贴图：COD 的 _c&_s~ / NOG → Source phong 材质（_rgb / _n / _e），输出到 materials/<$cdmaterials>", "Convert textures: CoD _c&_s~ / NOG → Source phong materials (_rgb / _n / _e) in materials/<$cdmaterials>");
+    public string QcSurfaceGgx => L("使用 SurfaceGGX 真 PBR 着色器（仅限 DX11 GMod 分支；默认关闭使用兼容全分支的 9lbw Phong）", "Use SurfaceGGX PBR shader (DX11 GMod branch only; off = 9lbw Phong compatible with all branches)");
     public string QcMaterialSize => L("贴图最大尺寸", "Maximum texture size");
     public string QcDropHelp => L("可直接拖入 .cast 或文件夹：拖到某个字段上只填该字段；拖到其他位置会自动识别手臂 / 武器主体 / 附件，动画 .cast 或文件夹则设为动画目录。参数随工程保存（Ctrl+S）。", "Drop .cast files or folders: onto a field to fill only that field, or anywhere else to auto-detect hands / receiver / attachments; an animation .cast or folder sets the animations folder. Settings are saved with the project (Ctrl+S).");
     public string QcDropIgnored => L("部分拖入的文件不是可识别的 .cast，已忽略", "Some dropped files are not recognizable CAST files and were ignored");
@@ -319,16 +342,20 @@ public sealed partial class UiText
     public string QcTarget => L("目标武器 Base", "Target weapon base");
     public string QcTargetMwHelp => L("MW Base：jog/walk/sprint/aim_offset 等 poseparameter 叠加层与 5004/9011/9021/9031 事件。", "MW Base: jog/walk/sprint/aim_offset pose-parameter layers and 5004/9011/9021/9031 events.");
     public string QcTargetArc9Help => L("仅 ARC9：QCA 1 枪口 / 2 抛壳 / 4 镜头，ARC9 命名序列；不写 MW Base 叠加层（ARC9 自己做程序化晃动）。", "ARC9 only: QCA 1 muzzle / 2 shell / 4 camera and ARC9-named sequences; no MW Base layers (ARC9 sways procedurally).");
+    public string QcTargetCw25Help => L("CW 2.5：精简核心动作 + 前握把 IK 叠加层，生成 cw_<武器>/shared.lua、sh_sounds.lua、Bodygroup 配件、3D 镜片模板准星与 PiP 倍镜。", "CW 2.5: lean core sequences + foregrip IK layers; generates cw_<weapon>/shared.lua, sh_sounds.lua, bodygroup attachments, 3D stencil reticles and PiP scopes.");
     public string QcSubCategory => L("Q 菜单子分类（SWEP.SubCategory）", "Spawn menu subcategory (SWEP.SubCategory)");
     public string QcTrivia => L("ARC9 资料（SWEP.Trivia：厂商 / 口径 / 产地 / 重量；厂商和口径留空 = 从 COD 数据自动识别，其余留空 = 不显示）",
         "ARC9 trivia (SWEP.Trivia: manufacturer / caliber / country / weight; blank manufacturer or caliber = detect from the COD dump, other blanks are omitted)");
     public string QcCategory => L("ARC9 Q 菜单标签（SWEP.Category，留空 = ARC9 - Generated）", "ARC9 spawn menu tab (SWEP.Category, blank = ARC9 - Generated)");
+    public string QcCategoryCw25 => L("CW 2.5 Q 菜单标签（SWEP.Category，留空 = CW 2.5 - Generated）", "CW 2.5 spawn menu tab (SWEP.Category, blank = CW 2.5 - Generated)");
     public string QcSubCategoryAuto => L("自动（按 CoD 武器类型，如 sm_ → Submachine Guns）", "Auto (from the CoD class, e.g. sm_ -> Submachine Guns)");
     public string QcMwLayout => L("MW Base 工程布局", "MW Base project layout");
     public string QcMwLayoutOfficial => L("官方（Source-Files-MW-Public：weapon_viewmodel.qc + 分文件，配件为独立 bonemerge 模型）", "Official (Source-Files-MW-Public: weapon_viewmodel.qc + includes, attachments as bonemerged models)");
     public string QcMwLayoutSingle => L("单文件（第三方 v_xxx.qc，配件为 bodygroup）", "Single file (third-party v_xxx.qc, attachments as bodygroups)");
-    public string QcNavigation => L("QC 生成", "QC generator");
-    public string QcHelp => L("从 CAST 模型与动画生成 Source 引擎视角模型 + 世界模型 QC 工程（含 SMD），兼容 MW Base 与 ARC9。手动选择手臂、武器主体与附件；同一挂点的多个附件会归入同一 bodygroup。", "Generate Source viewmodel + worldmodel QC projects with SMDs from CAST models and animations, compatible with MW Base and ARC9. Pick the view hands, receiver and attachments; attachments on the same mount share one bodygroup.");
+    public string QcNavigation => L("新 COD QC", "New COD QC");
+    public string QcNavigationTooltip => L("新 COD QC 生成（COD16+：MW Base / ARC9）", "New COD QC generator (COD16+: MW Base / ARC9)");
+    public string QcHeader => L("新 COD QC 生成（COD16+）", "New COD QC Generator (COD16+)");
+    public string QcHelp => L("适配 COD16 及以后（MW19 / MWII / MWIII / BO6 等模块化武器与新动画系统），生成兼容 MW Base 或 ARC9 的视角模型与世界模型 QC 工程。COD16 以前（IW7 / BO3 / MWR 等）请使用左侧「老 COD QC」。", "For COD16+ (MW19 / MWII / MWIII / BO6 modular weapons & modern animation system). Generates Source viewmodel + worldmodel QC projects for MW Base or ARC9. For pre-COD16 titles (IW7 / BO3 / MWR, etc.), use Legacy COD QC in the sidebar.");
     public string QcHandsFile => L("手臂 CAST", "View hands CAST");
     public string QcWeaponFile => L("武器主体 CAST（receiver）", "Receiver CAST");
     public string QcAttachments => L("附件 CAST", "Attachment CASTs");

@@ -25,6 +25,7 @@ internal static class AppearanceSmoke
         (WorkspacePage.ModelParts, "parts"),
         (WorkspacePage.DualAnimations, "dual"),
         (WorkspacePage.QcGenerator, "qc"),
+        (WorkspacePage.LegacyQcGenerator, "legacy-qc"),
         (WorkspacePage.CodWeaponDb, "cod-weapons"),
         (WorkspacePage.ModelMerger, "model-merger"),
         (WorkspacePage.Settings, "settings"),

@@ -6,8 +6,8 @@ namespace AlchemyStars.Engine;
 /// </summary>
 internal static class CodFolders
 {
-    /// <summary>Asset prefixes of the IW/Treyarch titles (jup = MW3 2023, iw9 = MW2022, iw8 = MW2019, t9 = BOCW, t10 = BO6, s4 = Vanguard).</summary>
-    public static readonly string[] GamePrefixes = ["jup", "iw9", "iw8", "t10", "t9", "s4"];
+    /// <summary>Asset prefixes of the IW/Treyarch titles (jup = MW3 2023, iw9 = MW2022, iw8 = MW2019, iw7 = IW, t9 = BOCW, t10 = BO6, s4 = Vanguard).</summary>
+    public static readonly string[] GamePrefixes = ["jup", "iw9", "iw8", "iw7", "t10", "t9", "s4"];
 
     private static readonly Dictionary<string, Dictionary<string, string>> Indexes = new(StringComparer.OrdinalIgnoreCase);
 

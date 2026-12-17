@@ -19,8 +19,16 @@ internal static class SmdModelExporter
     /// <param name="keepMeshes">Merged mesh indices to write, when a part is split into several SMDs.</param>
     internal static int Save(string output, string mergedCast, Skeleton skeleton, float scale = 1,
         int skipMeshes = 0, int takeMeshes = int.MaxValue, Func<IReadOnlySet<string>, bool>? meshFilter = null, IReadOnlyList<int>? boneMap = null,
-        IReadOnlySet<int>? keepMeshes = null)
+        IReadOnlySet<int>? keepMeshes = null, Func<IReadOnlySet<string>, string, bool>? meshMaterialFilter = null,
+        Func<string, Vector3, Vector2>? uvOverride = null, IReadOnlySet<string>? excludeTriangleBones = null,
+        IReadOnlySet<string>? includeTriangleBones = null)
     {
+        var excludedBoneIds = excludeTriangleBones is { Count: > 0 }
+            ? skeleton.Bones.Select((b, i) => (b.Name!, i)).Where(x => excludeTriangleBones.Contains(x.Item1)).Select(x => x.i).ToHashSet()
+            : null;
+        var includedBoneIds = includeTriangleBones is { Count: > 0 }
+            ? skeleton.Bones.Select((b, i) => (b.Name!, i)).Where(x => includeTriangleBones.Contains(x.Item1)).Select(x => x.i).ToHashSet()
+            : null;
         var bind = new SkeletonAnimation("bind", skeleton) { TransformType = TransformType.Absolute, Framerate = 30 };
         for (var index = 0; index < skeleton.Bones.Count; index++)
         {
@@ -38,18 +46,43 @@ internal static class SmdModelExporter
             if (keepMeshes is not null && !keepMeshes.Contains(++meshIndex)) continue;
             var bones = mesh.VertexWeightBoneBuffer is { } boneBuffer ? Integers(boneBuffer).Select(bone => boneMap is null || (uint)bone >= boneMap.Count ? bone : boneMap[bone]).ToArray() : [];
             var weights = mesh.VertexWeightValueBuffer?.Values;
-            if (meshFilter is not null && !meshFilter(WeightedBones(skeleton, bones, weights))) continue;
-            written++;
+            var weighted = meshFilter is not null || meshMaterialFilter is not null ? WeightedBones(skeleton, bones, weights) : null;
+            if (meshFilter is not null && !meshFilter(weighted!)) continue;
+            var material = mesh.Material?.Name;
+            if (string.IsNullOrWhiteSpace(material)) material = "material";
+            if (meshMaterialFilter is not null && !meshMaterialFilter(weighted!, material)) continue;
             var positions = mesh.VertexPositionBuffer.Values;
             var normals = mesh.VertexNormalBuffer?.Values;
             var uv = (mesh.GetUVLayer(0) as CastArrayProperty<Vector2>)?.Values;
             var indices = Integers(mesh.FaceBuffer);
-            var material = mesh.Material?.Name;
-            if (string.IsNullOrWhiteSpace(material)) material = "material";
             if (material.Contains('\n') || material.Contains('\r')) throw new InvalidDataException("Invalid material name.");
             if (indices.Length % 3 != 0) throw new InvalidDataException("Invalid triangles.");
+            var meshWroteAny = false;
             for (var index = 0; index < indices.Length; index += 3)
             {
+                bool VertexAllIn(int v, HashSet<int> boneSet)
+                {
+                    var hasAny = false;
+                    for (var inf = 0; inf < mesh.MaximumWeightInfluence; inf++)
+                    {
+                        var wi = v * mesh.MaximumWeightInfluence + inf;
+                        if (weights is null || wi >= weights.Count || weights[wi] <= 0) continue;
+                        hasAny = true;
+                        if (!boneSet.Contains(bones[wi])) return false;
+                    }
+                    return hasAny;
+                }
+                if (excludedBoneIds is { Count: > 0 }
+                    && VertexAllIn(indices[index], excludedBoneIds)
+                    && VertexAllIn(indices[index + 1], excludedBoneIds)
+                    && VertexAllIn(indices[index + 2], excludedBoneIds))
+                    continue;
+                if (includedBoneIds is { Count: > 0 }
+                    && !(VertexAllIn(indices[index], includedBoneIds)
+                        && VertexAllIn(indices[index + 1], includedBoneIds)
+                        && VertexAllIn(indices[index + 2], includedBoneIds)))
+                    continue;
+                meshWroteAny = true;
                 writer.WriteLine(material);
                 var a = positions[indices[index]];
                 var b = positions[indices[index + 1]];
@@ -63,7 +96,9 @@ internal static class SmdModelExporter
                     var normal = normals is not null ? normals[vertex] : faceNormal;
                     normal = normal.LengthSquared() > 1e-12f ? Vector3.Normalize(normal) : faceNormal;
                     // CAST UVs have a top-left origin; SMD (Source, Blender) expects bottom-left.
-                    var texture = uv is not null ? new Vector2(uv[vertex].X, 1 - uv[vertex].Y) : Vector2.Zero;
+                    var texture = uvOverride is not null && material.Equals("rt", StringComparison.OrdinalIgnoreCase)
+                        ? uvOverride(material, position)
+                        : (uv is not null ? new Vector2(uv[vertex].X, 1 - uv[vertex].Y) : Vector2.Zero);
                     var links = new Dictionary<int, float>();
                     for (var influence = 0; influence < mesh.MaximumWeightInfluence; influence++)
                     {
@@ -83,6 +118,7 @@ internal static class SmdModelExporter
                     writer.WriteLine();
                 }
             }
+            if (meshWroteAny) written++;
         }
         writer.WriteLine("end");
         return written;

@@ -91,10 +91,10 @@ public static partial class QcProjectGenerator
         var qcs = WriteAttachmentModels(output, staging, parts.Count == 0 ? [] : [[.. parts]], attachmentDirectory, common, clips);
         if (request.ConvertMaterials && parts.Count > 0)
             notes.AddRange(CodMaterialConverter.Convert(parts.Select(item => item.Part.FilePath), Path.Combine(output, "materials", materials.Replace('/', Path.DirectorySeparatorChar)),
-                materials, VmtEnvmapStyle.MwBase, request.MaterialMaxSize).Select(line => "blueprint material: " + line));
+                materials, VmtEnvmapStyle.MwBase, request.MaterialMaxSize, surfaceGgx: request.SurfaceGgx).Select(line => "blueprint material: " + line));
         if (overrides.Count > 0)
         {
-            var pack = GenerateAttachmentPack(new(overrides.Keys.ToArray(), "", output, request.MaterialMaxSize, Overrides: overrides), modelsOnly: true);
+            var pack = GenerateAttachmentPack(new(overrides.Keys.ToArray(), "", output, request.MaterialMaxSize, Overrides: overrides, SurfaceGgx: request.SurfaceGgx), modelsOnly: true);
             qcs.AddRange(pack.Qcs);
             for (var i = 0; i < entries.Count; i++)
             {

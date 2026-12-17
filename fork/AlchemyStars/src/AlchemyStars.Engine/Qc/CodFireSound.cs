@@ -22,20 +22,21 @@ public static partial class CodFireSound
     private const double MechRelDb = -10, TransientRelDb = -10, TailRelDb = -10, PeakDbfs = -1;
 
     /// <param name="codToken">CoD weapon token (sm_pmike), from <see cref="Token"/>.</param>
-    /// <param name="script">Sound script the sound.Add calls are appended to (shared with <see cref="CodSoundResolver"/>).</param>
-    public static CodFireSet Build(string soundDirectory, string output, string weaponName, string codToken, string script, bool tail = true)
+    /// <param name="script">Sound script the sound.Add (or CW 2.5 addFireSound) calls are appended to (shared with <see cref="CodSoundResolver"/>).</param>
+    public static CodFireSet Build(string soundDirectory, string output, string weaponName, string codToken, string script, bool tail = true, bool cw25 = false)
     {
         var log = new List<string>();
         // The alias tables (sndbanks/csv) list exact files; scanning the whole sounds tree would be slow and ambiguous.
         var files = BankFiles(soundDirectory, codToken);
         var shots = Layer(files, "fire_plr_shot");
-        if (shots.Length == 0) return new(null, null, null, null, null, [$"no wpn_{codToken}_fire_plr_shot in the sndbanks/csv alias tables: fire sound stays Weapon_SMG1.Single"]);
         var mech = Layer(files, "fire_plr_mech");
         var mechAds = Layer(files, "fire_plr_mech_ads");
         var transient = Layer(files, "fire_plr_transient");
         var suppressed = Layer(files, "sup_plr_shot");
-        // The tail is an ARC9 LayerSound; MW Base has no slot for it.
         var tails = tail ? Layer(files, "fire_plr_atmo_ext") : [];
+        if (shots.Length == 0 && Directory.Exists(soundDirectory))
+            (shots, mech, transient, suppressed) = DirectIw7Layers(soundDirectory, codToken, weaponName);
+        if (shots.Length == 0) return new(null, null, null, null, null, [$"no wpn_{codToken}_fire_plr_shot in the sndbanks/csv alias tables: fire sound stays Weapon_SMG1.Single"]);
         log.Add($"fire layers: shot {shots.Length}, mech {mech.Length}, mech_ads {mechAds.Length}, transient {transient.Length}, sup_shot {suppressed.Length}, atmo_ext {tails.Length}");
 
         var target = Path.Combine(output, "sound", "weapons", weaponName);
@@ -52,9 +53,9 @@ public static partial class CodFireSound
                 if (mechanism.Length > 0) layers.Add((mechanism[index % mechanism.Length], MechRelDb));
                 if (head.Length > 0) layers.Add((head[index % head.Length], TransientRelDb));
                 var file = $"{name}_{index + 1:00}.wav";
-                var mix = Mix(layers);
-                if (fireRms == 0) fireRms = EarlyRms(mix);
-                File.WriteAllBytes(Path.Combine(target, file), Wav(Resample(mix)));
+                var (mix, mixRate) = Mix(layers);
+                if (fireRms == 0) fireRms = EarlyRms(mix, mixRate);
+                File.WriteAllBytes(Path.Combine(target, file), Wav(mixRate == 44100 ? mix : Resample(mix, mixRate)));
                 paths.Add($"weapons/{weaponName}/{file}");
             }
             return paths.Count == 0 ? null : $"{weaponName}.{name}";
@@ -68,13 +69,20 @@ public static partial class CodFireSound
             WriteTail(target, weaponName, tails, fireRms * Math.Pow(10, TailRelDb / 20)),
             log);
         if (set.Suppressed is null) log.Add("no wpn_*_sup_plr_shot_NN.wav: suppressed barrels keep the normal fire sound");
-        WriteScript(script, weaponName, set, target);
+        WriteScript(script, weaponName, set, target, cw25);
         return set;
     }
 
-    /// <summary>CoD weapon token in a part name: vm_jup_jp03_sm_pmike_rec_000 -> sm_pmike (class prefix + codename).</summary>
-    public static string? Token(string partName) =>
-        WeaponToken().Match(Path.GetFileNameWithoutExtension(partName)) is { Success: true } match ? match.Groups[1].Value.ToLowerInvariant() : null;
+    /// <summary>CoD weapon token in a part name: vm_jup_jp03_sm_pmike_rec_000 -> sm_pmike (class prefix + codename), or iw7_m4 for IW7.</summary>
+    public static string? Token(string partName)
+    {
+        var stem = Path.GetFileNameWithoutExtension(partName);
+        if (WeaponToken().Match(stem) is { Success: true } match)
+            return match.Groups[1].Value.ToLowerInvariant();
+        if (Iw7WeaponToken().Match(stem) is { Success: true } iw7)
+            return (iw7.Groups[1].Success ? iw7.Groups[1].Value : iw7.Groups[2].Value).ToLowerInvariant();
+        return null;
+    }
 
     /// <summary>Existing wav files the token's alias tables reference (weapon_jup_sm_pmike_plr.all.csv, ..._plr_sup.all.csv).</summary>
     private static string[] BankFiles(string soundDirectory, string token)
@@ -95,14 +103,23 @@ public static partial class CodFireSound
         files.Where(file => LayerName().Match(Path.GetFileName(file)) is { Success: true } match && match.Groups[1].Value == layer)
             .Order(StringComparer.OrdinalIgnoreCase).ToArray();
 
-    private static void WriteScript(string script, string weaponName, CodFireSet set, string target)
+    private static void WriteScript(string script, string weaponName, CodFireSet set, string target, bool cw25)
     {
         var lua = new StringBuilder("\n-- Fire: pre-mixed player shots (shot + mech + transient)\n");
         foreach (var alias in new[] { set.Fire, set.FireAds, set.Suppressed, set.SuppressedAds, set.Tail }.OfType<string>())
         {
             var stem = alias[(weaponName.Length + 1)..];
             var paths = Directory.EnumerateFiles(target, stem + "_??.wav").Order(StringComparer.Ordinal)
-                .Select(path => $"weapons/{weaponName}/{Path.GetFileName(path)}");
+                .Select(path => $"weapons/{weaponName}/{Path.GetFileName(path)}").ToArray();
+            if (cw25)
+            {
+                var suppressed = alias == set.Suppressed || alias == set.SuppressedAds;
+                var soundExpr = paths.Length == 1
+                    ? $"\"{paths[0]}\""
+                    : "{\n" + string.Join(",\n", paths.Select(path => $"    \"{path}\"")) + "\n}";
+                lua.AppendLine().AppendLine($"CustomizableWeaponry:addFireSound(\"{alias}\", {soundExpr}, 1, {(suppressed ? 90 : 115)}, CHAN_WEAPON, 95, 105)");
+                continue;
+            }
             // MW Base official fire aliases: CHAN_WEAPON + 1, level 140, slight pitch spread (mw_sounds_ar_akilo47.lua).
             lua.AppendLine().AppendLine("sound.Add({");
             lua.AppendLine($"    name = \"{alias}\",");
@@ -127,39 +144,140 @@ public static partial class CodFireSound
         if (files.Length == 0 || targetRms <= 0) return null;
         for (var index = 0; index < files.Length; index++)
         {
-            var samples = ReadStereo(files[index]);
-            var rms = EarlyRms(samples);
+            var (samples, rate) = ReadStereo(files[index]);
+            var rms = EarlyRms(samples, rate);
             var peak = samples.Max(MathF.Abs);
             if (rms <= 0 || peak <= 0) continue;
             var gain = (float)Math.Min(targetRms / rms, Math.Pow(10, PeakDbfs / 20) / peak);
             for (var i = 0; i < samples.Length; i++) samples[i] *= gain;
-            File.WriteAllBytes(Path.Combine(target, $"fire_tail_{index + 1:00}.wav"), Wav(Resample(samples)));
+            File.WriteAllBytes(Path.Combine(target, $"fire_tail_{index + 1:00}.wav"), Wav(rate == 44100 ? samples : Resample(samples, rate)));
         }
         return $"{weaponName}.fire_tail";
     }
 
-    /// <summary>
-    /// Sum of the layers at 48 kHz stereo, each scaled to RelDb below the first layer's early RMS. The sum is set so the
-    /// shot alone peaks at the ceiling and a peak limiter catches the layer overlaps: plain peak-normalising the sum left
-    /// it ~4 dB quieter than the shot alone (and the CoD2019 pack's fire wavs), which read as muffled in game.
-    /// </summary>
-    private static float[] Mix(IReadOnlyList<(string File, double RelDb)> layers)
+    private static (string[] Shots, string[] Mech, string[] Lyr, string[] Suppressed) DirectIw7Layers(
+        string soundDirectory, string codToken, string weaponName)
     {
-        var buffers = layers.Select(layer => (Samples: ReadStereo(layer.File), layer.RelDb)).ToArray();
-        var reference = EarlyRms(buffers[0].Samples);
-        var mix = new float[buffers.Max(buffer => buffer.Samples.Length)];
-        foreach (var (samples, relDb) in buffers)
+        var candidates = new List<string>();
+        void AddToken(string t)
         {
-            var rms = EarlyRms(samples);
-            var gain = relDb == 0 || rms <= 0 ? 1 : reference * Math.Pow(10, relDb / 20) / rms;
-            for (var i = 0; i < samples.Length; i++) mix[i] += (float)(samples[i] * gain);
+            if (string.IsNullOrWhiteSpace(t)) return;
+            candidates.Add(t);
+            candidates.Add(t.Replace("_", ""));
+            if (t.StartsWith("kb_", StringComparison.OrdinalIgnoreCase)) candidates.Add(t[3..]);
+            else if (t.StartsWith("kb", StringComparison.OrdinalIgnoreCase) && t.Length > 4) candidates.Add(t[2..]);
+            if (t.StartsWith("iw7_", StringComparison.OrdinalIgnoreCase)) candidates.Add(t[4..]);
         }
-        var peak = buffers[0].Samples.Max(MathF.Abs);
-        if (peak <= 0) return mix;
+        AddToken(codToken);
+        AddToken(weaponName);
+
+        var wavs = Directory.GetFiles(soundDirectory, "*.wav", SearchOption.AllDirectories);
+        static bool HasAny(string name, params string[] parts) =>
+            parts.Any(part => name.Contains(part, StringComparison.OrdinalIgnoreCase));
+
+        (string[] Shots, string[] Mech, string[] Lyr, string[] Suppressed) MatchToken(string w, bool allowNpc)
+        {
+            bool DisallowShot(string n) => HasAny(n, "_mech", "_lyr", "_chg", "_transient", "_lfe", "_meddist", "_fardist", "_dist", "_tail", "_atmo", "_sup")
+                || (!allowNpc && n.Contains("_npc", StringComparison.OrdinalIgnoreCase));
+            bool DisallowLayer(string n) => HasAny(n, "_lfe", "_meddist", "_fardist")
+                || (!allowNpc && n.Contains("_npc", StringComparison.OrdinalIgnoreCase));
+
+            var shots = wavs.Where(p => Path.GetFileNameWithoutExtension(p) is var n
+                    && (n.StartsWith($"weap_{w}_fire", StringComparison.OrdinalIgnoreCase)
+                        || n.StartsWith($"{w}_fire", StringComparison.OrdinalIgnoreCase))
+                    && !DisallowShot(n))
+                .Order(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (shots.Length == 0) return ([], [], [], []);
+
+            var mech = wavs.Where(p => Path.GetFileNameWithoutExtension(p) is var n
+                    && (n.StartsWith($"weap_{w}_mech", StringComparison.OrdinalIgnoreCase)
+                        || n.StartsWith($"weap_{w}_fire_plr_mech", StringComparison.OrdinalIgnoreCase)
+                        || n.StartsWith($"weap_{w}_fire_mech", StringComparison.OrdinalIgnoreCase)
+                        || n.StartsWith($"weap_{w}_fire_npc_mech", StringComparison.OrdinalIgnoreCase)
+                        || n.StartsWith($"{w}_mech", StringComparison.OrdinalIgnoreCase)
+                        || n.StartsWith($"{w}_fire_plr_mech", StringComparison.OrdinalIgnoreCase)
+                        || n.StartsWith($"{w}_fire_mech", StringComparison.OrdinalIgnoreCase)
+                        || n.StartsWith($"{w}_fire_npc_mech", StringComparison.OrdinalIgnoreCase))
+                    && !DisallowLayer(n))
+                .Order(StringComparer.OrdinalIgnoreCase).ToArray();
+
+            var lyr = wavs.Where(p => Path.GetFileNameWithoutExtension(p) is var n
+                    && (n.StartsWith($"weap_{w}_lyr", StringComparison.OrdinalIgnoreCase)
+                        || n.StartsWith($"weap_{w}_fire_plr_chg", StringComparison.OrdinalIgnoreCase)
+                        || n.StartsWith($"weap_{w}_fire_plr_transient", StringComparison.OrdinalIgnoreCase)
+                        || n.StartsWith($"weap_{w}_fire_chg", StringComparison.OrdinalIgnoreCase)
+                        || n.StartsWith($"{w}_lyr", StringComparison.OrdinalIgnoreCase)
+                        || n.StartsWith($"{w}_fire_plr_chg", StringComparison.OrdinalIgnoreCase)
+                        || n.StartsWith($"{w}_fire_plr_transient", StringComparison.OrdinalIgnoreCase)
+                        || n.StartsWith($"{w}_fire_chg", StringComparison.OrdinalIgnoreCase))
+                    && !DisallowLayer(n))
+                .Order(StringComparer.OrdinalIgnoreCase).ToArray();
+
+            var sup = wavs.Where(p => Path.GetFileNameWithoutExtension(p) is var n
+                    && (n.StartsWith($"weap_{w}sup_fire", StringComparison.OrdinalIgnoreCase)
+                        || n.StartsWith($"weap_{w}_sup_plr_fire", StringComparison.OrdinalIgnoreCase)
+                        || n.StartsWith($"weap_{w}_sup_fire", StringComparison.OrdinalIgnoreCase)
+                        || n.StartsWith($"{w}sup_fire", StringComparison.OrdinalIgnoreCase)
+                        || n.StartsWith($"{w}_sup_plr_fire", StringComparison.OrdinalIgnoreCase)
+                        || n.StartsWith($"{w}_sup_fire", StringComparison.OrdinalIgnoreCase))
+                    && !HasAny(n, "_mech", "_chg", "_lfe", "_meddist", "_fardist")
+                    && (allowNpc || !n.Contains("_npc", StringComparison.OrdinalIgnoreCase)))
+                .Order(StringComparer.OrdinalIgnoreCase).ToArray();
+
+            return (shots, mech, lyr, sup);
+        }
+
+        foreach (var allowNpc in new[] { false, true })
+        {
+            foreach (var w in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                var matched = MatchToken(w, allowNpc);
+                if (matched.Shots.Length > 0) return matched;
+            }
+
+            // Fallback for aliased weapons whose isolated sound folder uses a different stem (e.g. e_ak47 -> ake, sdfar -> r3k).
+            var detectedTokens = wavs
+                .Select(p => Path.GetFileNameWithoutExtension(p))
+                .Where(n => !HasAny(n, "_mech", "_lyr", "_chg", "_transient", "_lfe", "_meddist", "_fardist", "_dist", "_tail", "_atmo", "_sup")
+                    && (allowNpc || !n.Contains("_npc", StringComparison.OrdinalIgnoreCase)))
+                .Select(n => Iw7FireStemToken().Match(n))
+                .Where(m => m.Success)
+                .Select(m => m.Groups[1].Value)
+                .GroupBy(t => t, StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(g => g.Count())
+                .Select(g => g.Key)
+                .ToArray();
+            foreach (var detected in detectedTokens)
+            {
+                var matched = MatchToken(detected, allowNpc);
+                if (matched.Shots.Length > 0) return matched;
+            }
+        }
+        return ([], [], [], []);
+    }
+
+    /// <summary>
+    /// Sum of the layers at the primary layer's sample rate, each scaled to RelDb below the first layer's early RMS.
+    /// </summary>
+    private static (float[] Samples, int SampleRate) Mix(IReadOnlyList<(string File, double RelDb)> layers)
+    {
+        var buffers = layers.Select(layer => (Data: ReadStereo(layer.File), layer.RelDb)).ToArray();
+        var mixRate = buffers[0].Data.Rate;
+        var reference = EarlyRms(buffers[0].Data.Samples, mixRate);
+        var mix = new float[buffers.Max(buffer => buffer.Data.Samples.Length)];
+        foreach (var (data, relDb) in buffers)
+        {
+            var samples = data.Samples;
+            var rms = EarlyRms(samples, data.Rate);
+            var gain = relDb == 0 || rms <= 0 ? 1 : reference * Math.Pow(10, relDb / 20) / rms;
+            for (var i = 0; i < samples.Length && i < mix.Length; i++) mix[i] += (float)(samples[i] * gain);
+        }
+        var peak = buffers[0].Data.Samples.Max(MathF.Abs);
+        if (peak <= 0) return (mix, mixRate);
         var ceiling = (float)Math.Pow(10, PeakDbfs / 20);
         var scale = ceiling / peak;
         // Linked-stereo limiter: instant attack, 40 ms release.
-        var release = (float)Math.Exp(-1 / (Rate * 0.040));
+        var release = (float)Math.Exp(-1 / (mixRate * 0.040));
         var reduction = 1f;
         for (var i = 0; i + 1 < mix.Length; i += 2)
         {
@@ -169,21 +287,21 @@ public static partial class CodFireSound
             mix[i] *= scale * reduction;
             mix[i + 1] *= scale * reduction;
         }
-        return mix;
+        return (mix, mixRate);
     }
 
     /// <summary>RMS of the first 250 ms (GunMix's loudness reference for layer balance).</summary>
-    private static double EarlyRms(float[] stereo)
+    private static double EarlyRms(float[] stereo, int sampleRate)
     {
-        var count = Math.Min(stereo.Length, Rate / 4 * 2);
+        var count = Math.Min(stereo.Length, sampleRate / 4 * 2);
         if (count == 0) return 0;
         double sum = 0;
         for (var i = 0; i < count; i++) sum += stereo[i] * stereo[i];
         return Math.Sqrt(sum / count);
     }
 
-    /// <summary>16-bit PCM wav as interleaved stereo floats at 48 kHz (mono is duplicated; other rates are rejected).</summary>
-    private static float[] ReadStereo(string path)
+    /// <summary>16-bit PCM wav as interleaved stereo floats (44.1 kHz or 48 kHz; mono is duplicated).</summary>
+    private static (float[] Samples, int Rate) ReadStereo(string path)
     {
         var wav = File.ReadAllBytes(path);
         int channels = 0, rate = 0, bits = 0, dataOffset = -1, dataLength = 0;
@@ -195,8 +313,8 @@ public static partial class CodFireSound
             else if (id == "data") { dataOffset = offset + 8; dataLength = Math.Min(size, wav.Length - dataOffset); }
             offset += 8 + size + (size & 1);
         }
-        if (bits != 16 || rate != Rate || channels is not (1 or 2) || dataOffset < 0)
-            throw new InvalidDataException($"Fire layer must be 16-bit 48 kHz mono/stereo PCM: {path}");
+        if (bits != 16 || (rate != Rate && rate != 44100) || channels is not (1 or 2) || dataOffset < 0)
+            throw new InvalidDataException($"Fire layer must be 16-bit 44.1/48 kHz mono/stereo PCM: {path}");
         var frames = dataLength / (2 * channels);
         var stereo = new float[frames * 2];
         for (var frame = 0; frame < frames; frame++)
@@ -206,23 +324,23 @@ public static partial class CodFireSound
             stereo[frame * 2] = left;
             stereo[frame * 2 + 1] = right;
         }
-        return stereo;
+        return (stereo, rate);
     }
 
     /// <summary>
     /// 48 kHz -> 44.1 kHz resample of interleaved stereo (Source rejects 48 kHz wav). Hann-windowed sinc, 32 taps,
     /// cutoff 0.9 x the 48 kHz Nyquist; linear interpolation cut 2-5 dB off everything above 10 kHz and dulled the shot.
     /// </summary>
-    private static float[] Resample(float[] stereo)
+    private static float[] Resample(float[] stereo, int inputRate = Rate)
     {
         const int Taps = 16;
         const double Cutoff = 0.9;
         var frames = stereo.Length / 2;
-        var outFrames = (int)((long)frames * 44100 / Rate);
+        var outFrames = (int)((long)frames * 44100 / inputRate);
         var result = new float[outFrames * 2];
         for (var i = 0; i < outFrames; i++)
         {
-            var position = i * (double)Rate / 44100;
+            var position = i * (double)inputRate / 44100;
             var center = (int)position;
             double left = 0, right = 0;
             for (var k = Math.Max(center - Taps + 1, 0); k <= Math.Min(center + Taps, frames - 1); k++)
@@ -259,4 +377,10 @@ public static partial class CodFireSound
 
     [GeneratedRegex(@"(?:^|_)((?:ar|sm|sh|lm|sn|dm|pi|la|me|br|mr)_[a-z0-9]+)(?:_|$)", RegexOptions.IgnoreCase)]
     private static partial Regex WeaponToken();
+
+    [GeneratedRegex(@"^(?:viewmodel_|[vw]m_)?(iw7_[a-z0-9]+?)(?:_rec|_base|_\d+|_LOD\d+)*$|^weapon_([a-z0-9_]+?)_(?:vm|wm|camo)(?:_fallback|_camo|_\d+|_LOD\d+)*$", RegexOptions.IgnoreCase)]
+    private static partial Regex Iw7WeaponToken();
+
+    [GeneratedRegex(@"^(?:weap_)?([a-z0-9]+)_fire", RegexOptions.IgnoreCase)]
+    private static partial Regex Iw7FireStemToken();
 }

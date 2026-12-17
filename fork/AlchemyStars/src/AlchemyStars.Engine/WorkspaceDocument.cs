@@ -63,8 +63,10 @@ public sealed class WorkspaceDocument : ObservableModel
     public bool MatchOldCallOfDuty { get => matchOldCallOfDuty; set => SetProperty(ref matchOldCallOfDuty, value); }
     public ObservableCollection<WorkspaceAnimation> Animations { get; set; } = [];
     public ObservableCollection<WorkspacePart> Parts { get; set; } = [];
-    /// <summary>QC generator page inputs, saved with the project.</summary>
+    /// <summary>New COD (COD16+) QC generator page inputs, saved with the project.</summary>
     public WorkspaceQcSettings Qc { get; set; } = new();
+    /// <summary>Legacy COD (pre-COD16) QC generator page inputs, saved with the project.</summary>
+    public WorkspaceQcSettings LegacyQc { get; set; } = new() { Target = (int)QcTarget.Cw25 };
 
     public static WorkspaceDocument Create(string? outputFormat = null, bool castAnimationOnly = false, bool bakeRelevantBonesOnly = false) => new()
     {
@@ -109,6 +111,7 @@ public sealed class WorkspaceQcSettings
     public float SprintScale { get; set; } = 0.5f;
     public float SuperSprintScale { get; set; } = 0.5f;
     public bool ConvertMaterials { get; set; } = true;
+    public bool SurfaceGgx { get; set; }
     public bool IncludeHands { get; set; }
     public int MaterialMaxSize { get; set; } = 2048;
 }

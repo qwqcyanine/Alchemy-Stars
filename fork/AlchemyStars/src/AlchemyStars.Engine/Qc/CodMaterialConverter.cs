@@ -8,59 +8,293 @@ using static Alchemist.UI.CastNodeTraversal;
 
 namespace AlchemyStars.Engine;
 
-/// <summary>Which envmap/proxy the VMTs reference: MW Base (viper envmaps + MwEnvMapTint), ARC9 (arc9 envmap + Arc9EnvMapTint) or plain env_cubemap.</summary>
-public enum VmtEnvmapStyle { Cubemap, MwBase, Arc9 }
+/// <summary>Which envmap/proxy the VMTs reference: MW Base (viper envmaps + MwEnvMapTint), ARC9 (arc9 envmap + Arc9EnvMapTint), CW 2.5 (bundled 9lbw specularity cubemaps), or plain env_cubemap.</summary>
+public enum VmtEnvmapStyle { Cubemap, MwBase, Arc9, Cw25 }
 
 /// <summary>
 /// Converts Call of Duty (IW/MW engine) PBR materials referenced by CAST models into Source VertexLitGeneric phong
-/// materials: &lt;name&gt;_rgb (albedo, A = metal mask for $blendtintbybasealpha), &lt;name&gt;_n (normal, A = phong mask)
-/// and &lt;name&gt;_e (phong exponent: R exponent, G albedo tint, A rim mask).
-/// - Inputs follow saluki/Greyhound exports: colour "_c&amp;..._s~" (RGB albedo, A fused specular) and NOG "_n&amp;..._g~"
-///   (R gloss, G/A hemi-octahedral normal, B occlusion). Decode math from Scobalula's GameImageUtil (GPL-3.0).
-/// - The phong mapping (exponent = gloss^4, mask = gloss^2.5, envmap by average gloss) re-implements the approach of
-///   9lbw/mwb-materials, the converter MW Base materials are made with.
+/// (default, 9lbw/mwb-materials v2.7.0 parity) or DX11 SurfaceGGX PBR materials:
+/// - &lt;name&gt;_rgb (albedo, A = metal mask for $blendtintbybasealpha or opacity mask)
+/// - &lt;name&gt;_n (normal, A = phong mask in VertexLitGeneric or 255 in SurfaceGGX)
+/// - &lt;name&gt;_e (VertexLitGeneric: R exponent, G metalness tint, A rim mask; SurfaceGGX: R gloss with Toksvig vMF mip widening, G 1-metalness)
+/// - &lt;name&gt;_emissive (optional $detail glow map when _e / _l has non-black pixels)
+/// Supports packed_nog / packed_ng / _n&amp;_g~ NOGs, packed_cs / _c&amp;_s~ / _rgbm, explicit _m metalness,
+/// standalone _s / _sg specular-glossiness (KHR_materials_pbrSpecularGlossiness), and IW7 _packed_a / _t opacity.
 /// </summary>
 public static class CodMaterialConverter
 {
     private const int Bgra8888 = 12, Dxt5 = 15;
     private const uint EightBitAlpha = 0x2000, NormalFlag = 0x80;
+    private const float AoAlbedoStrength = 0.30f;
+    private const double DielectricSpecular = 0.04;
+
+    private static readonly double[] SrgbToLinearLut = Enumerable.Range(0, 256)
+        .Select(value => value / 255.0 <= 0.04045 ? value / 255.0 / 12.92 : Math.Pow((value / 255.0 + 0.055) / 1.055, 2.4))
+        .ToArray();
+
+    private static readonly string[] SpecularityTiers = ["00", "25", "50", "75", "100"];
+
+    private enum AlphaMode { Opaque, Alphatest, Translucent, NoDraw }
+
+    private sealed record MaterialInputs(
+        string? Color,
+        string? Nog,
+        string? Ao,
+        string? Gloss,
+        string? Metal,
+        string? Specular,
+        string? Emissive,
+        string? Opacity,
+        bool OpacityIsPackedAlpha,
+        bool NoDraw);
 
     /// <param name="include">Material names to convert; the rest are written by hand (lens glass, MW Base's own lenses).</param>
+    /// <param name="surfaceGgx">When true, emits DX11 SurfaceGGX VMTs and Toksvig-filtered GGX masks instead of VertexLitGeneric Phong.</param>
     /// <summary>Writes one VMT + VTFs per unique material into <paramref name="materialsDirectory"/>; returns log lines.</summary>
     public static IReadOnlyList<string> Convert(IEnumerable<string> castFiles, string materialsDirectory, string cdMaterials,
-        VmtEnvmapStyle style, int maxSize, Func<string, bool>? include = null)
+        VmtEnvmapStyle style, int maxSize, Func<string, bool>? include = null, bool surfaceGgx = false)
     {
         Directory.CreateDirectory(materialsDirectory);
-        var materials = new Dictionary<string, (string Color, string? Nog)>(StringComparer.OrdinalIgnoreCase);
+        var materials = new Dictionary<string, MaterialInputs>(StringComparer.OrdinalIgnoreCase);
         var log = new List<string>();
+
         foreach (var cast in castFiles.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var castDir = Path.GetDirectoryName(cast) ?? "";
             foreach (var material in CastReader.Load(cast).RootNodes.SelectMany(DescendantsAndSelf).OfType<MaterialNode>())
             {
                 if (string.IsNullOrWhiteSpace(material.Name) || materials.ContainsKey(material.Name)) continue;
                 if (include is not null && !include(material.Name)) continue;
-                var files = material.Children.OfType<FileNode>().Select(file => Path.Combine(Path.GetDirectoryName(cast)!, file.Path.Replace('\\', '/')))
-                    .Where(path => !Path.GetFileName(path).StartsWith('$')).ToArray();
-                var color = material.Albedo is FileNode albedo ? Path.Combine(Path.GetDirectoryName(cast)!, albedo.Path.Replace('\\', '/')) : null;
-                var nog = files.FirstOrDefault(path => IsNog(Path.GetFileNameWithoutExtension(path)));
-                // Hashed exports (ammo_unspent_9p: image_<hash>.png) carry no _n&_g~ name; recognise the NOG by its content.
-                nog ??= files.FirstOrDefault(path => !string.Equals(path, color, StringComparison.OrdinalIgnoreCase) && File.Exists(path) && LooksLikeNog(path));
-                if (color is null || Path.GetFileName(color).StartsWith('$') || !File.Exists(color)) { log.Add($"skip {material.Name}: no colour map"); continue; }
-                materials[material.Name] = (color, nog is not null && File.Exists(nog) ? nog : null);
+
+                var inputs = ResolveMaterialInputs(material, castDir);
+                if (inputs is null)
+                {
+                    log.Add($"skip {material.Name}: no colour map");
+                    continue;
+                }
+                materials[material.Name] = inputs;
             }
+        }
+
+        if (style == VmtEnvmapStyle.Cw25 && !surfaceGgx && materials.Values.Any(m => !m.NoDraw))
+            EnsureCw25SharedEnvmaps(materialsDirectory, cdMaterials);
 
         var lines = new System.Collections.Concurrent.ConcurrentBag<string>(log);
         Parallel.ForEach(materials, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2) }, item =>
         {
-            try { lines.Add(ConvertOne(item.Key, item.Value.Color, item.Value.Nog, materialsDirectory, cdMaterials, style, maxSize)); }
+            try { lines.Add(ConvertOne(item.Key, item.Value, materialsDirectory, cdMaterials, style, maxSize, surfaceGgx)); }
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
             { lines.Add($"fail {item.Key}: {error.Message}"); }
         });
         return lines.OrderBy(line => line, StringComparer.Ordinal).ToArray();
     }
 
+    private static MaterialInputs? ResolveMaterialInputs(MaterialNode material, string castDir)
+    {
+        var rawPaths = material.Children.OfType<FileNode>()
+            .Select(file => Path.Combine(castDir, file.Path.Replace('\\', '/')))
+            .ToList();
+
+        var isExplicitNoDraw = material.Name.Equals("stencil_outline", StringComparison.OrdinalIgnoreCase)
+            || material.Name.EndsWith("_scope_reticle", StringComparison.OrdinalIgnoreCase)
+            || material.Name.EndsWith("_glass_ads", StringComparison.OrdinalIgnoreCase)
+            || material.Name.EndsWith("_sightglass_ads", StringComparison.OrdinalIgnoreCase)
+            || material.Name.EndsWith("_sightalpha_ads", StringComparison.OrdinalIgnoreCase)
+            || material.Name.EndsWith("_sights_trans_ads", StringComparison.OrdinalIgnoreCase)
+            || material.Name.EndsWith("_opticscreen_ads", StringComparison.OrdinalIgnoreCase)
+            || (rawPaths.Count > 0 && rawPaths.All(p => Path.GetFileNameWithoutExtension(p).Equals("transparent_invisible", StringComparison.OrdinalIgnoreCase)));
+
+        var candidates = rawPaths
+            .Where(path => !IsIgnoredTexture(Path.GetFileName(path)) && File.Exists(path))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        // Also scan sibling _materials/<mat>/ (generated by saluki-cli / 9lbw workflow) for unpacked fallback inputs.
+        var unpackedDir = Path.Combine(castDir, "_materials", SanitizeDirName(material.Name));
+        if (Directory.Exists(unpackedDir))
+        {
+            foreach (var file in Directory.GetFiles(unpackedDir))
+            {
+                if (!IsIgnoredTexture(Path.GetFileName(file)) && !candidates.Contains(file, StringComparer.OrdinalIgnoreCase))
+                    candidates.Add(file);
+            }
+        }
+
+        var packedAlpha = candidates.FirstOrDefault(path => IsPackedAlphaName(Path.GetFileNameWithoutExtension(path)));
+        var files = candidates.Where(path => !IsPackedAlphaName(Path.GetFileNameWithoutExtension(path))).ToArray();
+
+        string? color = material.Albedo is FileNode albedo
+            ? Path.Combine(castDir, albedo.Path.Replace('\\', '/'))
+            : null;
+        if (color is null || IsIgnoredTexture(Path.GetFileName(color)) || IsPackedAlphaName(Path.GetFileNameWithoutExtension(color)) || !File.Exists(color))
+            color = null;
+
+        color ??= files.FirstOrDefault(path => IsFusedCsName(Path.GetFileNameWithoutExtension(path))
+            || IsAlbedoName(Path.GetFileNameWithoutExtension(path)));
+
+        if (color is null)
+        {
+            return isExplicitNoDraw
+                ? new MaterialInputs(null, null, null, null, null, null, null, null, false, true)
+                : null;
+        }
+
+        var nog = files.FirstOrDefault(path => !string.Equals(path, color, StringComparison.OrdinalIgnoreCase)
+            && IsNog(Path.GetFileNameWithoutExtension(path)));
+        nog ??= files.FirstOrDefault(path => !string.Equals(path, color, StringComparison.OrdinalIgnoreCase) && LooksLikeNog(path));
+        nog ??= files.FirstOrDefault(path => !string.Equals(path, color, StringComparison.OrdinalIgnoreCase)
+            && IsStandardNormalName(Path.GetFileNameWithoutExtension(path)));
+
+        var ao = files.FirstOrDefault(path => !string.Equals(path, color, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(path, nog, StringComparison.OrdinalIgnoreCase)
+            && IsAoName(Path.GetFileNameWithoutExtension(path)));
+
+        var gloss = files.FirstOrDefault(path => !string.Equals(path, color, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(path, nog, StringComparison.OrdinalIgnoreCase)
+            && IsGlossOrRoughName(Path.GetFileNameWithoutExtension(path)));
+
+        var metal = files.FirstOrDefault(path => !string.Equals(path, color, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(path, nog, StringComparison.OrdinalIgnoreCase)
+            && IsMetalName(Path.GetFileNameWithoutExtension(path)));
+
+        var spec = files.FirstOrDefault(path => !string.Equals(path, color, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(path, nog, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(path, gloss, StringComparison.OrdinalIgnoreCase)
+            && IsSpecName(Path.GetFileNameWithoutExtension(path)));
+
+        var emissive = files.FirstOrDefault(path => !string.Equals(path, color, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(path, nog, StringComparison.OrdinalIgnoreCase)
+            && IsEmissiveName(Path.GetFileNameWithoutExtension(path)));
+
+        string? opacity = null;
+        bool opacityIsPackedA = false;
+        if (IsGlassOrBlendName(material.Name))
+        {
+            opacity = files.FirstOrDefault(path => Path.GetFileNameWithoutExtension(path).EndsWith("_opacity", StringComparison.OrdinalIgnoreCase));
+            if (opacity is null && packedAlpha is not null)
+            {
+                opacity = packedAlpha;
+                opacityIsPackedA = true;
+            }
+        }
+        else
+        {
+            opacity = files.FirstOrDefault(path => !string.Equals(path, color, StringComparison.OrdinalIgnoreCase)
+                && IsAlphatestName(Path.GetFileNameWithoutExtension(path)));
+        }
+
+        return new MaterialInputs(color, nog, ao, gloss, metal, spec, emissive, opacity, opacityIsPackedA, isExplicitNoDraw);
+    }
+
+    private static string SanitizeDirName(string name)
+    {
+        var s = name.Replace('/', '_').Replace('\\', '_').Replace(':', '_').Trim();
+        return string.IsNullOrEmpty(s) ? "material" : s;
+    }
+
+    private static bool IsIgnoredTexture(string fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName) || fileName.StartsWith('$')) return true;
+        var stem = Path.GetFileNameWithoutExtension(fileName);
+        return stem.StartsWith("blank_", StringComparison.OrdinalIgnoreCase)
+            || stem.Equals("transparent_invisible", StringComparison.OrdinalIgnoreCase)
+            || stem.Equals("wavy_nml_sml", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsPackedAlphaName(string stem) =>
+        stem.EndsWith("_00000000_packed_a", StringComparison.OrdinalIgnoreCase)
+        || stem.EndsWith("_packed_a", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsFusedCsName(string stem) =>
+        stem.Contains("_s~", StringComparison.OrdinalIgnoreCase)
+        || stem.Contains("_c&", StringComparison.OrdinalIgnoreCase)
+        || stem.Contains('&')
+        || stem.EndsWith("_packed_cs", StringComparison.OrdinalIgnoreCase)
+        || stem.EndsWith("_rgbm", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsAlbedoName(string stem) =>
+        stem.EndsWith("_c", StringComparison.OrdinalIgnoreCase)
+        || stem.EndsWith("_rgb", StringComparison.OrdinalIgnoreCase)
+        || stem.EndsWith("_col", StringComparison.OrdinalIgnoreCase)
+        || stem.EndsWith("_color", StringComparison.OrdinalIgnoreCase)
+        || stem.Contains("_albedo", StringComparison.OrdinalIgnoreCase);
+
     private static bool IsNog(string name) => name.Contains("_n&", StringComparison.OrdinalIgnoreCase)
-        || name.Contains("_g~", StringComparison.OrdinalIgnoreCase) || name.EndsWith("_nog", StringComparison.OrdinalIgnoreCase)
-        || name.Contains("packed_n", StringComparison.OrdinalIgnoreCase);
+        || name.Contains("_g~", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith("_nog", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("packed_nog", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("packed_ng", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsStandardNormalName(string name) => name.EndsWith("_n", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("_nml", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("_normal", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsAoName(string name) => name.EndsWith("_o", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith("_ao", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("_occlusion", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsGlossOrRoughName(string name) => name.EndsWith("_g", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("_gloss", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith("_r", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("_rough", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsMetalName(string name) => name.EndsWith("_m", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("_metal", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith("_alpha", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsSpecName(string name) => name.EndsWith("_sg", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith("_spec", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith("_s", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsEmissiveName(string name) => name.EndsWith("_e", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith("_l", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("_emissive", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsAlphatestName(string name) => name.EndsWith("_t", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("_t&", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsGlassOrBlendName(string matName) =>
+        matName.EndsWith("_trans", StringComparison.OrdinalIgnoreCase)
+        || matName.Contains("_trans_", StringComparison.OrdinalIgnoreCase)
+        || matName.Contains("translucent", StringComparison.OrdinalIgnoreCase)
+        || matName.EndsWith("_glass", StringComparison.OrdinalIgnoreCase)
+        || matName.EndsWith("_lens", StringComparison.OrdinalIgnoreCase)
+        // Built-in sight glass & optic screens of IW7 guns (weapon_rvn_sightglass, weapon_fhr40_sights_glass,
+        // weapon_gaussgun_cmn_sightalpha, weapon_sonicshotgun_sights_trans, mtl_weapon_ripper_rare_scopescreen,
+        // weapon_launcher_opticscreen, translucent mags/windows): must convert translucent instead of opaque.
+        || matName.Contains("sightglass", StringComparison.OrdinalIgnoreCase)
+        || matName.Contains("sightalpha", StringComparison.OrdinalIgnoreCase)
+        || matName.Contains("scopescreen", StringComparison.OrdinalIgnoreCase)
+        || matName.Contains("opticscreen", StringComparison.OrdinalIgnoreCase)
+        || matName.Contains("bodyalpha", StringComparison.OrdinalIgnoreCase)
+        || matName.EndsWith("_mag_alpha", StringComparison.OrdinalIgnoreCase)
+        || matName.Contains("_mag_alpha_", StringComparison.OrdinalIgnoreCase)
+        || matName.EndsWith("_alpha", StringComparison.OrdinalIgnoreCase)
+        || matName.EndsWith("_glass_ads", StringComparison.OrdinalIgnoreCase)
+        || matName.EndsWith("_trans_ads", StringComparison.OrdinalIgnoreCase)
+        || matName.EndsWith("_sights_holo", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsSightGlassName(string matName) =>
+        (matName.Contains("sight", StringComparison.OrdinalIgnoreCase)
+            || matName.Contains("scope", StringComparison.OrdinalIgnoreCase)
+            || matName.Contains("optic", StringComparison.OrdinalIgnoreCase)
+            || matName.Contains("erad_glass", StringComparison.OrdinalIgnoreCase)
+            || matName.Contains("chargeshot_glass", StringComparison.OrdinalIgnoreCase)
+            || matName.Contains("garand_glass", StringComparison.OrdinalIgnoreCase)
+            || matName.Contains("thunderstorm_glass", StringComparison.OrdinalIgnoreCase)
+            || matName.Contains("udm45_glass", StringComparison.OrdinalIgnoreCase)
+            || matName.Contains("venomx_glass", StringComparison.OrdinalIgnoreCase))
+        && IsGlassOrBlendName(matName);
+
+    private static bool LooksLikeTangentNormal(Image image)
+    {
+        double z = 0;
+        var step = Math.Max(1, image.W * image.H / 4096);
+        var samples = 0;
+        for (var i = 0; i < image.W * image.H; i += step, samples++)
+            z += image.P[i * 4 + 2];
+        return samples > 0 && z / samples > 200;
+    }
 
     /// <summary>
     /// NOG packs gloss / normal U / AO / normal V: both normal channels average near 0.5 and the AO channel is mostly
@@ -88,13 +322,86 @@ public static class CodMaterialConverter
     internal static void WriteImageVtf(string png, string vtf, int maxSize) =>
         WriteVtf(vtf, Fit(Load(png), maxSize), Dxt5, EightBitAlpha);
 
+    /// <summary>Uncompressed single-mip BGRA8888 reticle VTF with NOMIP|NOLOD|CLAMPS|CLAMPT so 1px lines never mip-fade at 100u.</summary>
+    internal static void WriteReticleVtf(string png, string vtf, int maxSize, bool padToSquare = false)
+    {
+        var image = Fit(Load(png), maxSize);
+        if (padToSquare && image.W != image.H)
+        {
+            var side = Math.Max(image.W, image.H);
+            var square = new Image(side, side);
+            int left = (side - image.W) / 2, top = (side - image.H) / 2;
+            for (var y = 0; y < image.H; y++)
+                Array.Copy(image.P, y * image.W * 4, square.P, ((top + y) * side + left) * 4, image.W * 4);
+            image = square;
+        }
+        WriteVtf(vtf, image, Bgra8888, EightBitAlpha | 0x0004u | 0x0008u | 0x0100u | 0x0200u, noMips: true);
+    }
+
+    /// <summary>Procedural 256x256 BGRA8888 fallback reticle so CW 2.5 never references missing external textures.</summary>
+    internal static void WriteFallbackReticleVtf(string vtf, bool pipScope)
+    {
+        const int Size = 256;
+        const float Half = (Size - 1) * 0.5f;
+        var image = new Image(Size, Size);
+
+        void Plot(int x, int y, float r, float g, float b, float a)
+        {
+            if ((uint)x >= Size || (uint)y >= Size || a <= 0f) return;
+            var o = (y * Size + x) * 4;
+            var oldA = image.P[o + 3] / 255f;
+            if (a > oldA) image.Set(o, r, g, b, Math.Clamp(a, 0f, 1f));
+        }
+
+        if (pipScope)
+        {
+            for (var y = 0; y < Size; y++)
+                for (var x = 0; x < Size; x++)
+                {
+                    float dx = x - Half, dy = y - Half;
+                    var dist = MathF.Sqrt(dx * dx + dy * dy);
+                    var centerDot = Math.Clamp(2.5f - dist, 0f, 1f);
+                    if (centerDot > 0) { Plot(x, y, 0.95f, 0.25f, 0.15f, centerDot); continue; }
+
+                    var ringAlpha = Math.Clamp(1.6f - MathF.Abs(dist - 16f), 0f, 1f);
+                    if (ringAlpha > 0 && (MathF.Abs(dx) < 2f || MathF.Abs(dy) < 2f || dy < 0))
+                        Plot(x, y, 0.9f, 0.22f, 0.14f, ringAlpha * 0.9f);
+
+                    var onHoriz = MathF.Abs(dy) <= 1.2f && MathF.Abs(dx) >= 18f && MathF.Abs(dx) <= 116f;
+                    var onVert = MathF.Abs(dx) <= 1.2f && MathF.Abs(dy) >= 18f && MathF.Abs(dy) <= 116f;
+                    var tick = ((MathF.Abs(MathF.Abs(dx) - 36f) < 1f || MathF.Abs(MathF.Abs(dx) - 56f) < 1f || MathF.Abs(MathF.Abs(dx) - 76f) < 1f) && MathF.Abs(dy) <= 4.5f)
+                        || ((MathF.Abs(MathF.Abs(dy) - 36f) < 1f || MathF.Abs(MathF.Abs(dy) - 56f) < 1f || MathF.Abs(MathF.Abs(dy) - 76f) < 1f) && MathF.Abs(dx) <= 4.5f);
+                    if (onHoriz || onVert || tick) Plot(x, y, 0.08f, 0.08f, 0.08f, 0.92f);
+                }
+        }
+        else
+        {
+            for (var y = 0; y < Size; y++)
+                for (var x = 0; x < Size; x++)
+                {
+                    float dx = x - Half, dy = y - Half;
+                    var dist = MathF.Sqrt(dx * dx + dy * dy);
+                    var dot = Math.Clamp(5.5f - dist, 0f, 1f);
+                    var ring = Math.Clamp(2.2f - MathF.Abs(dist - 24f), 0f, 1f) * 0.65f;
+                    var a = Math.Max(dot, ring);
+                    if (a > 0f) Plot(x, y, 1f, 1f, 1f, a);
+                }
+        }
+        WriteVtf(vtf, image, Bgra8888, EightBitAlpha | 0x0004u | 0x0008u | 0x0100u | 0x0200u, noMips: true);
+    }
+
+    /// <summary>16x16 fully transparent single-mip BGRA8888 VTF (used to suppress circular eye-box masks on rectangular digital scopes).</summary>
+    internal static void WriteTransparentVtf(string vtf) =>
+        WriteVtf(vtf, new Image(16, 16), Bgra8888, EightBitAlpha | 0x0004u | 0x0008u | 0x0100u | 0x0200u, noMips: true);
+
     /// <summary>A UI icon fitted (halved until it fits) and centred on a transparent width x height canvas, like MW Base's VGUI icons.</summary>
     internal static void WriteIconVtf(string png, string vtf, int width, int height) => WriteVtf(vtf, IconCanvas(png, width, height), Dxt5, EightBitAlpha);
 
-    /// <summary>The icon centred on a transparent canvas as a PNG (ARC9 reads materials/entities/&lt;class&gt;.png).</summary>
+    /// <summary>The icon centred (and upscaled if smaller than half target width) on a transparent canvas as a PNG.</summary>
     internal static void WriteIconPng(string png, string output, int width, int height)
     {
-        var canvas = IconCanvas(png, width, height);
+        var canvas = IconCanvas(png, width, height, upscaleSmall: true);
+        Directory.CreateDirectory(Path.GetDirectoryName(output)!);
         using var bitmap = new SKBitmap(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Unpremul));
         System.Runtime.InteropServices.Marshal.Copy(canvas.P, 0, bitmap.GetPixels(), canvas.P.Length);
         using var data = bitmap.Encode(SKEncodedImageFormat.Png, 100);
@@ -102,14 +409,105 @@ public static class CodMaterialConverter
         data.SaveTo(file);
     }
 
-    private static Image IconCanvas(string png, int width, int height)
+    private static Image IconCanvas(string png, int width, int height, bool upscaleSmall = false)
     {
         var image = Load(png);
         while (image.W > width || image.H > height) image = Half(image);
+        if (upscaleSmall && image.W > 0 && image.H > 0 && image.W <= width / 2 && image.H <= height / 2)
+        {
+            var scale = Math.Min((width * 92 / 100f) / image.W, (height * 92 / 100f) / image.H);
+            if (scale > 1.25f)
+                image = ResampleBilinear(image, Math.Min(width, (int)MathF.Round(image.W * scale)), Math.Min(height, (int)MathF.Round(image.H * scale)));
+        }
         var canvas = new Image(width, height);
         int left = (width - image.W) / 2, top = (height - image.H) / 2;
         for (var y = 0; y < image.H; y++) Array.Copy(image.P, y * image.W * 4, canvas.P, ((top + y) * width + left) * 4, image.W * 4);
         return canvas;
+    }
+
+    private static Image ResampleBilinear(Image src, int width, int height)
+    {
+        if (src.W == width && src.H == height) return src;
+        using var srcBmp = new SKBitmap(new SKImageInfo(src.W, src.H, SKColorType.Rgba8888, SKAlphaType.Unpremul));
+        System.Runtime.InteropServices.Marshal.Copy(src.P, 0, srcBmp.GetPixels(), src.P.Length);
+        using var dstBmp = srcBmp.Resize(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Unpremul), new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
+        var dst = new Image(width, height);
+        System.Runtime.InteropServices.Marshal.Copy(dstBmp.GetPixels(), dst.P, 0, dst.P.Length);
+        return dst;
+    }
+
+    /// <summary>
+    /// Writes a VTF v7.4 SpriteCard texture with an embedded Resource 0x10 sheet slicing a cols x rows sprite atlas
+    /// into individual sequence frames (0..cols*rows-1), compatible with Source Engine and SourceParticleEditor.
+    /// </summary>
+    internal static void WriteSpriteSheetVtf(string png, string vtf, int cols, int rows, int maxSize = 512, bool premultiplyAlpha = false)
+    {
+        var image = Fit(Load(png), maxSize);
+        if (premultiplyAlpha)
+        {
+            for (var i = 0; i < image.P.Length; i += 4)
+            {
+                var a = image.P[i + 3] / 255f;
+                image.P[i] = (byte)Math.Clamp((int)MathF.Round(image.P[i] * a), 0, 255);
+                image.P[i + 1] = (byte)Math.Clamp((int)MathF.Round(image.P[i + 1] * a), 0, 255);
+                image.P[i + 2] = (byte)Math.Clamp((int)MathF.Round(image.P[i + 2] * a), 0, 255);
+            }
+        }
+
+        cols = Math.Max(1, cols);
+        rows = Math.Max(1, rows);
+        var seqCount = cols * rows;
+        using var sheetMs = new MemoryStream();
+        using (var sw = new BinaryWriter(sheetMs, Encoding.UTF8, leaveOpen: true))
+        {
+            sw.Write(0); // sheet version 0 (1 UV rect per frame)
+            sw.Write(seqCount);
+            for (var r = 0; r < rows; r++)
+            {
+                for (var c = 0; c < cols; c++)
+                {
+                    var seqNum = r * cols + c;
+                    sw.Write(seqNum);
+                    sw.Write(1); // clamp
+                    sw.Write(1); // 1 frame in this random variant sequence
+                    sw.Write(1f); // totalTime
+                    sw.Write(1f); // frame duration
+                    sw.Write((float)c / cols);
+                    sw.Write((float)r / rows);
+                    sw.Write((float)(c + 1) / cols);
+                    sw.Write((float)(r + 1) / rows);
+                }
+            }
+        }
+        var sheetBytes = sheetMs.ToArray();
+        const uint HeaderSize = 96; // 80-byte VTF 7.3+ base header + 2 * 8-byte resource entries
+        const uint SheetOffset = HeaderSize;
+        var imageOffset = SheetOffset + 4u + (uint)sheetBytes.Length;
+        var flags = EightBitAlpha | 0x0004u | 0x0008u | 0x0100u | 0x0200u;
+
+        Directory.CreateDirectory(Path.GetDirectoryName(vtf)!);
+        using var writer = new BinaryWriter(File.Create(vtf));
+        writer.Write("VTF\0"u8);
+        writer.Write(7u); writer.Write(4u); writer.Write(HeaderSize);
+        writer.Write((ushort)image.W); writer.Write((ushort)image.H); writer.Write(flags);
+        writer.Write((ushort)1); writer.Write((ushort)0); writer.Write(0u);
+        writer.Write(0.5f); writer.Write(0.5f); writer.Write(0.5f); writer.Write(0u);
+        writer.Write(1f); writer.Write(Bgra8888); writer.Write((byte)1);
+        writer.Write(-1); writer.Write((byte)0); writer.Write((byte)0); writer.Write((ushort)1);
+        writer.Write(new byte[3]); // padding 65..68
+        writer.Write(2u); // numResources at offset 68
+        writer.Write(new byte[8]); // padding 72..80
+        // Resource 0: Sheet (0x10)
+        writer.Write(0x00000010u);
+        writer.Write(SheetOffset);
+        // Resource 1: Image data (0x30)
+        writer.Write(0x00000030u);
+        writer.Write(imageOffset);
+        // Sheet payload (length-prefixed)
+        writer.Write((uint)sheetBytes.Length);
+        writer.Write(sheetBytes);
+        // Image payload
+        writer.Write(Bgra(image));
     }
 
     /// <summary>
@@ -171,95 +569,471 @@ public static class CodMaterialConverter
         return result;
     }
 
-    private static string ConvertOne(string name, string colorPath, string? nogPath, string directory, string cdMaterials, VmtEnvmapStyle style, int maxSize)
+    private static string ConvertOne(string name, MaterialInputs inputs, string directory, string cdMaterials, VmtEnvmapStyle style, int maxSize, bool surfaceGgx)
     {
-        var color = Fit(Load(colorPath), maxSize);
-        var fused = Path.GetFileName(colorPath).Contains("_s~", StringComparison.OrdinalIgnoreCase) || Path.GetFileName(colorPath).Contains('&')
-            || HashedFused(colorPath, color);
-        var nog = nogPath is null ? null : Resample(Fit(Load(nogPath), maxSize), color.W, color.H);
+        var path = cdMaterials.Trim().Replace('\\', '/').TrimEnd('/') + "/" + name;
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(directory, name + ".vmt"))!);
+
+        if (inputs.NoDraw || inputs.Color is null)
+        {
+            var dummy = new Image(16, 16);
+            WriteVtf(Path.Combine(directory, name + "_rgb.vtf"), dummy, Dxt5, EightBitAlpha);
+            var noDrawVmt = $$"""
+                "VertexLitGeneric"
+                {
+                    "$basetexture" "{{path}}_rgb"
+                    "$alphatest" "1"
+                    "$alphatestreference" "0.5"
+                    "$no_draw" "1"
+                    "$nodraw" "1"
+                }
+                """.Replace("\r\n", "\n") + "\n";
+            File.WriteAllText(Path.Combine(directory, name + ".vmt"), noDrawVmt);
+            return $"ok   {name} 16x16 (no_draw)";
+        }
+
+        var color = Fit(Load(inputs.Color), maxSize);
+        var colorStem = Path.GetFileNameWithoutExtension(inputs.Color);
+        var isPreUnpackedRgbm = colorStem.EndsWith("_rgbm", StringComparison.OrdinalIgnoreCase);
+        var isFused = !isPreUnpackedRgbm && (colorStem.Contains("_s~", StringComparison.OrdinalIgnoreCase)
+            || colorStem.Contains("_c&", StringComparison.OrdinalIgnoreCase)
+            || colorStem.Contains('&')
+            || colorStem.EndsWith("_packed_cs", StringComparison.OrdinalIgnoreCase)
+            || HashedFused(inputs.Color, color));
+
+        var allTransparent = true;
+        for (var i = 3; i < color.P.Length; i += 4)
+        {
+            if (color.P[i] > 0) { allTransparent = false; break; }
+        }
+
+        var alphaMode = allTransparent ? AlphaMode.NoDraw
+            : IsGlassOrBlendName(name) ? AlphaMode.Translucent
+            : inputs.Opacity is not null ? AlphaMode.Alphatest
+            : AlphaMode.Opaque;
+
+        var nog = inputs.Nog is null ? null : Resample(Fit(Load(inputs.Nog), maxSize), color.W, color.H);
+        var nogStem = inputs.Nog is null ? "" : Path.GetFileNameWithoutExtension(inputs.Nog);
+        var isPackedNog = nog is not null && (IsNog(nogStem) || !LooksLikeTangentNormal(nog));
+        var nogHasAo = isPackedNog && !nogStem.Contains("packed_ng", StringComparison.OrdinalIgnoreCase);
+
+        var aoImg = inputs.Ao is null ? null : Resample(Fit(Load(inputs.Ao), maxSize), color.W, color.H);
+        var glossImg = inputs.Gloss is null ? null : Resample(Fit(Load(inputs.Gloss), maxSize), color.W, color.H);
+        var isRoughness = inputs.Gloss is not null && (Path.GetFileNameWithoutExtension(inputs.Gloss).EndsWith("_r", StringComparison.OrdinalIgnoreCase)
+            || Path.GetFileNameWithoutExtension(inputs.Gloss).Contains("_rough", StringComparison.OrdinalIgnoreCase));
+        var metalImg = inputs.Metal is null ? null : Resample(Fit(Load(inputs.Metal), maxSize), color.W, color.H);
+        var specImg = inputs.Specular is null ? null : Resample(Fit(Load(inputs.Specular), maxSize), color.W, color.H);
+        var specIsSg = inputs.Specular is not null && Path.GetFileNameWithoutExtension(inputs.Specular).EndsWith("_sg", StringComparison.OrdinalIgnoreCase);
+        var opacityImg = inputs.Opacity is null ? null : Resample(Fit(Load(inputs.Opacity), maxSize), color.W, color.H);
+
+        Image? emissiveImg = null;
+        if (inputs.Emissive is not null)
+        {
+            var rawE = Fit(Load(inputs.Emissive), maxSize);
+            if (HasAnyNonBlackRgb(rawE.P))
+            {
+                for (var o = 3; o < rawE.P.Length; o += 4) rawE.P[o] = 255;
+                emissiveImg = rawE;
+            }
+        }
+
         var count = color.W * color.H;
         var albedo = new Image(color.W, color.H);
         var normal = new Image(color.W, color.H);
         var exponent = new Image(color.W, color.H);
+        float[]? ggxAlpha2 = surfaceGgx ? new float[count] : null;
+        float[]? unitNormals = surfaceGgx ? new float[count * 3] : null;
+
         double glossSum = 0, tintR = 0, tintG = 0, tintB = 0;
-        var metalPixels = 0;
+        var hasMetalness = isPreUnpackedRgbm || isFused || metalImg is not null || specImg is not null;
+
         for (var i = 0; i < count; i++)
         {
             var o = i * 4;
             float r = color.P[o] / 255f, g = color.P[o + 1] / 255f, b = color.P[o + 2] / 255f;
-            // Fused colour/specular: alpha above the 0.1 insulator range is the metal mask (GameImageUtil CoDFusedCS).
-            var metal = fused ? Math.Clamp((color.P[o + 3] / 255f - 0.1f) / 0.9f, 0, 1) : 0;
-            float gloss = 0.5f, ao = 1, nx = 0, ny = 0, nz = 1;
+            float metal = 0f;
+            float gloss = glossImg is not null
+                ? (isRoughness ? 1f - glossImg.P[o] / 255f : glossImg.P[o] / 255f)
+                : 0.5f;
+
+            if (isPreUnpackedRgbm)
+                metal = color.P[o + 3] / 255f;
+            else if (isFused)
+                metal = Math.Clamp((color.P[o + 3] / 255f - 0.1f) / 0.9f, 0f, 1f);
+            else if (metalImg is not null)
+                metal = metalImg.P[o] / 255f;
+
+            if (specImg is not null)
+            {
+                if (specIsSg && !isPackedNog && glossImg is null)
+                    gloss = specImg.P[o + 3] / 255f;
+
+                (r, g, b, metal) = ConvertSpecularPixelToMetalness(color.P[o], color.P[o + 1], color.P[o + 2],
+                    specImg.P[o], specImg.P[o + 1], specImg.P[o + 2]);
+            }
+
+            float ao = 1f, nx = 0f, ny = 0f, nz = 1f;
             if (nog is not null)
             {
-                gloss = nog.P[o] / 255f;
-                ao = nog.P[o + 2] / 255f;
-                // Hemi-octahedron: rotate the unit square back to the centre diamond.
-                float u = nog.P[o + 1] / 255f * 2 - 1, v = nog.P[o + 3] / 255f * 2 - 1;
-                nx = (u + v) * 0.5f; ny = (u - v) * 0.5f; nz = 1 - MathF.Abs(nx) - MathF.Abs(ny);
+                if (isPackedNog)
+                {
+                    gloss = nog.P[o] / 255f;
+                    ao = nogHasAo ? nog.P[o + 2] / 255f : (aoImg is not null ? aoImg.P[o] / 255f : 1f);
+                    float u = nog.P[o + 1] / 255f * 2f - 1f, v = nog.P[o + 3] / 255f * 2f - 1f;
+                    nx = (u + v) * 0.5f; ny = (u - v) * 0.5f; nz = 1f - MathF.Abs(nx) - MathF.Abs(ny);
+                }
+                else
+                {
+                    nx = nog.P[o] / 255f * 2f - 1f;
+                    ny = nog.P[o + 1] / 255f * 2f - 1f;
+                    nz = nog.P[o + 2] / 255f * 2f - 1f;
+                    if (aoImg is not null) ao = aoImg.P[o] / 255f;
+                }
                 var length = MathF.Sqrt(nx * nx + ny * ny + nz * nz);
-                if (length > 0) { nx /= length; ny /= length; nz /= length; }
+                if (length > 0f) { nx /= length; ny /= length; nz /= length; }
             }
-            albedo.Set(o, r * ao, g * ao, b * ao, metal);
-            normal.Set(o, nx * 0.5f + 0.5f, ny * 0.5f + 0.5f, nz * 0.5f + 0.5f, Math.Min(MathF.Pow(gloss, 2.5f) + 1 / 255f, 1) * ao);
-            exponent.Set(o, Math.Min(MathF.Pow(gloss, 4) * (1 - 0.5f * metal) + 1 / 255f, 1), metal, 0, gloss * ao);
+            else if (aoImg is not null)
+            {
+                ao = aoImg.P[o] / 255f;
+            }
+
+            // 9lbw v2.7 Default: 30% AO on albedo RGB, 100% AO on Phong & Rim masks.
+            var aoAlbedo = 1f + (ao - 1f) * AoAlbedoStrength;
+            var isSightGlass = alphaMode == AlphaMode.Translucent && IsSightGlassName(name);
+            float rgbAlpha = alphaMode switch
+            {
+                AlphaMode.NoDraw => 0f,
+                AlphaMode.Translucent => opacityImg is not null
+                    ? (inputs.OpacityIsPackedAlpha ? opacityImg.P[o] / 255f : OpacityPixel(opacityImg, o))
+                    : 0.22f,
+                AlphaMode.Alphatest => opacityImg is not null ? OpacityPixel(opacityImg, o) : 1f,
+                _ => surfaceGgx ? 1f : (hasMetalness ? metal : 0f),
+            };
+            if (isSightGlass && rgbAlpha > 0.25f) rgbAlpha = 0.25f;
+            albedo.Set(o, Math.Min(r * aoAlbedo, 1f), Math.Min(g * aoAlbedo, 1f), Math.Min(b * aoAlbedo, 1f), rgbAlpha);
+
+            if (surfaceGgx)
+            {
+                normal.Set(o, nx * 0.5f + 0.5f, ny * 0.5f + 0.5f, nz * 0.5f + 0.5f, 1f);
+                exponent.Set(o, gloss, hasMetalness ? 1f - metal : 1f, 0f, 1f);
+                var rough = 1f - gloss;
+                ggxAlpha2![i] = rough * rough * rough * rough;
+                unitNormals![i * 3] = nx; unitNormals[i * 3 + 1] = ny; unitNormals[i * 3 + 2] = nz;
+            }
+            else
+            {
+                normal.Set(o, nx * 0.5f + 0.5f, ny * 0.5f + 0.5f, nz * 0.5f + 0.5f, Math.Min(MathF.Pow(gloss, 2.5f) + 1f / 255f, 1f) * ao);
+                exponent.Set(o, Math.Min(MathF.Pow(gloss, 4f) * (1f - 0.5f * metal) + 1f / 255f, 1f), metal, 0f, gloss * ao);
+            }
+
             glossSum += Math.Max(gloss, 0.5f);
-            if (metal > 0.5f) { tintR += r * metal; tintG += g * metal; tintB += b * metal; metalPixels++; }
+            if (metal > 0.5f) { tintR += r * metal; tintG += g * metal; tintB += b * metal; }
             else { tintR += 0.1; tintG += 0.1; tintB += 0.1; }
         }
-        // $color2 [0 0 0] blacks out masked diffuse, leaving metal to phong + envmap. Fine for a mostly painted gun, but a
-        // mostly-metal part (brass cartridge) turns near black wherever the cubemap is weak; keep half its diffuse.
-        if (metalPixels > count / 2)
-            for (var o = 3; o < albedo.P.Length; o += 4) albedo.P[o] = (byte)(albedo.P[o] / 2);
 
         WriteVtf(Path.Combine(directory, name + "_rgb.vtf"), albedo, Dxt5, EightBitAlpha);
         WriteVtf(Path.Combine(directory, name + "_n.vtf"), normal, Bgra8888, EightBitAlpha | NormalFlag);
-        WriteVtf(Path.Combine(directory, name + "_e.vtf"), exponent, Dxt5, EightBitAlpha);
+        var ggxProcessor = surfaceGgx && ggxAlpha2 is not null && unitNormals is not null
+            ? CreateToksvigMipProcessor(color.W, color.H, ggxAlpha2, unitNormals)
+            : null;
+        WriteVtf(Path.Combine(directory, name + "_e.vtf"), exponent, Dxt5, EightBitAlpha, ggxProcessor);
+
+        var hasEmissive = emissiveImg is not null;
+        if (emissiveImg is not null)
+            WriteVtf(Path.Combine(directory, name + "_emissive.vtf"), emissiveImg, Dxt5, EightBitAlpha);
 
         var gloss01 = glossSum / count;
+        var tier = gloss01 >= 0.9 ? "100" : gloss01 >= 0.85 ? "75" : gloss01 >= 0.8 ? "50" : gloss01 >= 0.7 ? "25" : "00";
         var tint = string.Create(CultureInfo.InvariantCulture, $"[{tintR / count:0.###} {tintG / count:0.###} {tintB / count:0.###}]");
+
         var envmap = style switch
         {
-            // mwb-materials thresholds: glossier surfaces get the sharper specularity cubemap MW Base ships.
-            VmtEnvmapStyle.MwBase => "viper/shared/envmaps/specularity_" + (gloss01 >= 0.9 ? "100" : gloss01 >= 0.85 ? "75" : gloss01 >= 0.8 ? "50" : gloss01 >= 0.7 ? "25" : "00"),
+            VmtEnvmapStyle.MwBase => "viper/shared/envmaps/specularity_" + tier,
+            VmtEnvmapStyle.Cw25 => "cw2/shared/envmaps/specularity_" + tier,
             VmtEnvmapStyle.Arc9 => "arc9/shared/envmaps/specularity_50",
             _ => "env_cubemap",
         };
-        var path = cdMaterials.Trim().Replace('\\', '/').TrimEnd('/') + "/" + name;
-        var proxy = style switch
+        var detailBlock = hasEmissive
+            ? $"\n    \"$detail\" \"{path}_emissive\"\n    \"$detailscale\" \"1\"\n    \"$detailblendmode\" \"5\"\n"
+            : "";
+
+        string vmt;
+        if (alphaMode == AlphaMode.NoDraw)
         {
-            VmtEnvmapStyle.MwBase => $"\n    \"Proxies\"\n    {{\n        \"MwEnvMapTint\"\n        {{\n            \"min\" \"0\"\n            \"max\" \"1\"\n            \"envmap\" \"{envmap}\"\n            \"color\" \"{tint}\"\n        }}\n    }}\n",
-            VmtEnvmapStyle.Arc9 => $"\n    \"Proxies\"\n    {{\n        \"Arc9EnvMapTint\"\n        {{\n            \"min\" \"0\"\n            \"max\" \"1\"\n            \"color\" \"{tint}\"\n        }}\n    }}\n",
-            _ => "",
-        };
-        // Blueprint materials carry a folder (m/mtl_jup_jp03_sm_pmike_bar_2516).
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(directory, name + ".vmt"))!);
-        File.WriteAllText(Path.Combine(directory, name + ".vmt"), $$"""
-            "VertexLitGeneric"
+            vmt = $$"""
+                "VertexLitGeneric"
+                {
+                    "$basetexture" "{{path}}_rgb"
+                    "$alphatest" "1"
+                    "$alphatestreference" "0.5"
+                    "$no_draw" "1"
+                }
+                """.Replace("\r\n", "\n") + "\n";
+        }
+        else if (surfaceGgx)
+        {
+            var opacityBlock = alphaMode switch
             {
-                "$basetexture" "{{path}}_rgb"
-                "$bumpmap" "{{path}}_n"
-                "$phongexponenttexture" "{{path}}_e"
+                AlphaMode.Translucent => "\n    \"$translucent\" \"1\"\n    \"$nocull\" \"1\"",
+                AlphaMode.Alphatest => "\n    \"$alphatest\" \"1\"\n    \"$alphatestreference\" \"0.35\"\n    \"$allowalphatocoverage\" \"1\"",
+                _ => "",
+            };
+            var sb = new StringBuilder();
+            sb.Append("\"SurfaceGGX\"\n{\n");
+            sb.Append($"    \"$model\" \"1\"\n");
+            sb.Append($"    \"$basetexture\" \"{path}_rgb\"\n");
+            sb.Append($"    \"$bumpmap\" \"{path}_n\"\n");
+            sb.Append($"    \"$phongexponenttexture\" \"{path}_e\"\n");
+            sb.Append($"    \"$metal\" \"{(hasMetalness ? "1" : "0")}\"\n\n");
+            sb.Append("    \"$envmap\" \"env_cubemap\"\n");
+            if (opacityBlock.Length > 0) sb.Append(opacityBlock).Append('\n');
+            if (detailBlock.Length > 0) sb.Append(detailBlock);
+            sb.Append("}\n");
+            vmt = sb.ToString();
+        }
+        else if (alphaMode == AlphaMode.Translucent)
+        {
+            vmt = $$"""
+                "VertexLitGeneric"
+                {
+                    "$basetexture" "{{path}}_rgb"
+                    "$bumpmap" "{{path}}_n"
+                    "$translucent" "1"
+                    "$nocull" "1"
+                    "$phong" "1"
+                    "$phongboost" "2"
+                    "$phongfresnelranges" "[0.5 0.75 1]"
+                    "$envmap" "{{envmap}}"
+                    "$envmaptint" "[0.15 0.15 0.15]"{{detailBlock}}
+                }
+                """.Replace("\r\n", "\n") + "\n";
+        }
+        else
+        {
+            var proxy = style switch
+            {
+                VmtEnvmapStyle.MwBase => $"\n    \"Proxies\"\n    {{\n        \"MwEnvMapTint\"\n        {{\n            \"min\" \"0\"\n            \"max\" \"1\"\n            \"envmap\" \"{envmap}\"\n            \"color\" \"{tint}\"\n        }}\n    }}\n",
+                VmtEnvmapStyle.Arc9 => $"\n    \"Proxies\"\n    {{\n        \"Arc9EnvMapTint\"\n        {{\n            \"min\" \"0\"\n            \"max\" \"1\"\n            \"color\" \"{tint}\"\n        }}\n    }}\n",
+                _ => "\n",
+            };
+            var color2Line = alphaMode == AlphaMode.Alphatest
+                ? "    \"$blendtintbybasealpha\" \"0\"\n    \"$alphatest\" \"1\"\n    \"$alphatestreference\" \"0.35\"\n    \"$allowalphatocoverage\" \"1\""
+                : "    \"$color2\" \"[0 0 0]\"\n    \"$blendtintbybasealpha\" \"1\"";
+            vmt = $$"""
+                "VertexLitGeneric"
+                {
+                    "$basetexture" "{{path}}_rgb"
+                    "$bumpmap" "{{path}}_n"
+                    "$phongexponenttexture" "{{path}}_e"
 
-                "$color2" "[0 0 0]"
-                "$blendtintbybasealpha" "1"
+                {{color2Line}}
 
-                "$phong" "1"
-                "$phongboost" "1"
-                "$phongalbedotint" "1"
-                "$phongalbedoboost" "10"
-                "$phongfresnelranges" "[1 0.1 0]"
+                    "$phong" "1"
+                    "$phongboost" "1"
+                    "$phongalbedotint" "1"
+                    "$phongalbedoboost" "10"
+                    "$phongfresnelranges" "[1 0.1 0]"
 
-                "$rimlight" "1"
-                "$rimlightexponent" "100"
-                "$rimmask" "1"
-                "$rimlightboost" "1"
+                    "$rimlight" "1"
+                    "$rimlightexponent" "100"
+                    "$rimmask" "1"
+                    "$rimlightboost" "1"
 
-                "$normalmapalphaenvmapmask" "1"
-                "$envmap" "{{envmap}}"
-                "$envmaptint" "{{tint}}"
-            """.Replace("\r\n", "\n") + proxy + "}\n");
-        return $"ok   {name} {color.W}x{color.H}{(nog is null ? " (no NOG: flat normal)" : "")}";
+                    "$normalmapalphaenvmapmask" "1"
+                    "$envmap" "{{envmap}}"
+                    "$envmaptint" "{{tint}}"{{detailBlock}}
+                """.Replace("\r\n", "\n") + proxy + "}\n";
+        }
+
+        File.WriteAllText(Path.Combine(directory, name + ".vmt"), vmt);
+        return $"ok   {name} {color.W}x{color.H}{(surfaceGgx ? " [SurfaceGGX]" : "")}{(hasEmissive ? " +emissive" : "")}{(nog is null ? " (no NOG: flat normal)" : "")}";
+    }
+
+    private static (float R, float G, float B, float Metal) ConvertSpecularPixelToMetalness(
+        byte diffR, byte diffG, byte diffB, byte specR, byte specG, byte specB)
+    {
+        double dr = SrgbToLinearLut[diffR], dg = SrgbToLinearLut[diffG], db = SrgbToLinearLut[diffB];
+        double sr = SrgbToLinearLut[specR], sg = SrgbToLinearLut[specG], sb = SrgbToLinearLut[specB];
+        double oneMinusSpec = 1.0 - Math.Max(sr, Math.Max(sg, sb));
+        double diffuseBr = PerceivedBrightness(dr, dg, db);
+        double specBr = PerceivedBrightness(sr, sg, sb);
+
+        double m = 0.0;
+        if (specBr >= DielectricSpecular)
+        {
+            double b = diffuseBr * oneMinusSpec / (1.0 - DielectricSpecular) + specBr - 2.0 * DielectricSpecular;
+            double c = DielectricSpecular - specBr;
+            double discriminant = Math.Max(b * b - 4.0 * DielectricSpecular * c, 0.0);
+            m = Math.Clamp((-b + Math.Sqrt(discriminant)) / (2.0 * DielectricSpecular), 0.0, 1.0);
+        }
+
+        double fromDiffuse = oneMinusSpec / (1.0 - DielectricSpecular) / Math.Max(1.0 - m, 1e-6);
+        double fromSpecular = 1.0 / Math.Max(m, 1e-6);
+        double blend = m * m;
+        double Base(double d, double s) => d * fromDiffuse * (1.0 - blend) + (s - DielectricSpecular * (1.0 - m)) * fromSpecular * blend;
+
+        return (LinearToSrgb01(Base(dr, sr)), LinearToSrgb01(Base(dg, sg)), LinearToSrgb01(Base(db, sb)), (float)m);
+    }
+
+    private static float LinearToSrgb01(double value)
+    {
+        value = Math.Clamp(value, 0.0, 1.0);
+        double encoded = value <= 0.0031308 ? value * 12.92 : 1.055 * Math.Pow(value, 1.0 / 2.4) - 0.055;
+        return (float)Math.Clamp(encoded, 0.0, 1.0);
+    }
+
+    private static double PerceivedBrightness(double r, double g, double b) =>
+        Math.Sqrt(0.299 * r * r + 0.587 * g * g + 0.114 * b * b);
+
+    private static float OpacityPixel(Image img, int offset) =>
+        (img.P[offset + 3] < 255 ? img.P[offset + 3] : img.P[offset]) / 255f;
+
+    private static bool HasAnyNonBlackRgb(byte[] rgba)
+    {
+        for (var o = 0; o < rgba.Length; o += 4)
+            if (rgba[o] > 0 || rgba[o + 1] > 0 || rgba[o + 2] > 0) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Toksvig / vMF normal-variance roughness widening per mip for SurfaceGGX (matching 9lbw SpecularAntiAliasing).
+    /// </summary>
+    private static Action<int, Image> CreateToksvigMipProcessor(int width, int height, float[] baseAlpha2, float[] baseNormals)
+    {
+        var alphaLevels = new List<float[]> { baseAlpha2 };
+        var normalLevels = new List<float[]> { baseNormals };
+        int pw = width, ph = height;
+        while (pw > 1 || ph > 1)
+        {
+            int cw = Math.Max(1, pw / 2), ch = Math.Max(1, ph / 2);
+            var prevA = alphaLevels[^1];
+            var prevN = normalLevels[^1];
+            var curA = new float[cw * ch];
+            var curN = new float[cw * ch * 3];
+            for (var y = 0; y < ch; y++)
+                for (var x = 0; x < cw; x++)
+                {
+                    float sumA = 0, sumNx = 0, sumNy = 0, sumNz = 0;
+                    var samples = 0;
+                    for (var sy = y * 2; sy < Math.Min(y * 2 + 2, ph); sy++)
+                        for (var sx = x * 2; sx < Math.Min(x * 2 + 2, pw); sx++)
+                        {
+                            var p = sy * pw + sx;
+                            sumA += prevA[p];
+                            sumNx += prevN[p * 3];
+                            sumNy += prevN[p * 3 + 1];
+                            sumNz += prevN[p * 3 + 2];
+                            samples++;
+                        }
+                    var ci = y * cw + x;
+                    curA[ci] = sumA / samples;
+                    curN[ci * 3] = sumNx / samples;
+                    curN[ci * 3 + 1] = sumNy / samples;
+                    curN[ci * 3 + 2] = sumNz / samples;
+                }
+            alphaLevels.Add(curA);
+            normalLevels.Add(curN);
+            pw = cw; ph = ch;
+        }
+
+        return (level, mip) =>
+        {
+            if (level <= 0 || level >= alphaLevels.Count) return;
+            var aLevel = alphaLevels[level];
+            var nLevel = normalLevels[level];
+            for (var i = 0; i < mip.W * mip.H; i++)
+            {
+                float alpha2 = aLevel[i];
+                float nx = nLevel[i * 3], ny = nLevel[i * 3 + 1], nz = nLevel[i * 3 + 2];
+                float len = Math.Clamp(MathF.Sqrt(nx * nx + ny * ny + nz * nz), 1e-4f, 1f);
+                if (len < 0.9999f)
+                    alpha2 += 2f * (1f - len * len) / (3f * len - len * len * len);
+                float gloss = 1f - MathF.Pow(Math.Min(alpha2, 1f), 0.25f);
+                mip.P[i * 4] = Byte(Math.Clamp(gloss, 0f, 1f));
+            }
+        };
+    }
+
+    private static void EnsureCw25SharedEnvmaps(string materialsDirectory, string cdMaterials)
+    {
+        var materialsRoot = ResolveMaterialsRoot(materialsDirectory, cdMaterials);
+        var targetDir = Path.Combine(materialsRoot, "cw2", "shared", "envmaps");
+        Directory.CreateDirectory(targetDir);
+
+        var sourceDir = FindBundledEnvmapsDirectory();
+        foreach (var tier in SpecularityTiers)
+        {
+            var fileName = $"specularity_{tier}.vtf";
+            var dstPath = Path.Combine(targetDir, fileName);
+            if (File.Exists(dstPath)) continue;
+
+            var srcPath = sourceDir is null ? null : Path.Combine(sourceDir, fileName);
+            if (srcPath is not null && File.Exists(srcPath))
+                File.Copy(srcPath, dstPath, overwrite: true);
+            else
+                WriteFallbackCubemapVtf(dstPath);
+        }
+    }
+
+    private static string ResolveMaterialsRoot(string materialsDirectory, string cdMaterials)
+    {
+        var dir = Path.GetFullPath(materialsDirectory);
+        for (var cursor = dir; cursor is not null; cursor = Path.GetDirectoryName(cursor))
+            if (string.Equals(Path.GetFileName(cursor), "materials", StringComparison.OrdinalIgnoreCase))
+                return cursor;
+
+        var segments = cdMaterials.Trim().Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries).Length;
+        for (var i = 0; i < segments; i++)
+            dir = Path.GetDirectoryName(dir) ?? dir;
+        return dir;
+    }
+
+    private static string? FindBundledEnvmapsDirectory()
+    {
+        var direct = new[]
+        {
+            Path.Combine(AppContext.BaseDirectory, "envmaps"),
+            Path.Combine(AppContext.BaseDirectory, "Qc", "envmaps"),
+            @"C:\Users\47592\Documents\GitHub\mwb-materials\mwb-materials\envmaps",
+        };
+        foreach (var candidate in direct)
+            if (File.Exists(Path.Combine(candidate, "specularity_50.vtf"))) return candidate;
+
+        foreach (var anchor in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
+        {
+            var cur = anchor;
+            for (var depth = 0; depth < 8 && !string.IsNullOrEmpty(cur); depth++)
+            {
+                var rels = new[]
+                {
+                    Path.Combine(cur, "fork", "AlchemyStars", "src", "AlchemyStars.Engine", "Qc", "envmaps"),
+                    Path.Combine(cur, "src", "AlchemyStars.Engine", "Qc", "envmaps"),
+                    Path.Combine(cur, "Qc", "envmaps"),
+                };
+                foreach (var rel in rels)
+                    if (File.Exists(Path.Combine(rel, "specularity_50.vtf"))) return rel;
+                cur = Path.GetDirectoryName(cur);
+            }
+        }
+        return null;
+    }
+
+    private static void WriteFallbackCubemapVtf(string path)
+    {
+        // Minimal 16x16 BGRA8888 6-face EnvMap VTF 7.2 (no mips) when bundled files are unavailable.
+        const int size = 16;
+        using var writer = new BinaryWriter(File.Create(path));
+        writer.Write("VTF\0"u8);
+        writer.Write(7u); writer.Write(2u); writer.Write(80u);
+        writer.Write((ushort)size); writer.Write((ushort)size); writer.Write(0x4000u); // ENVMAP
+        writer.Write((ushort)1); writer.Write((ushort)0); writer.Write(0u);
+        writer.Write(0.5f); writer.Write(0.5f); writer.Write(0.5f); writer.Write(0u);
+        writer.Write(1f); writer.Write(Bgra8888); writer.Write((byte)1);
+        writer.Write(-1); writer.Write((byte)0); writer.Write((byte)0); writer.Write((ushort)1);
+        writer.Write(new byte[80 - 65]);
+        var faceData = new byte[size * size * 4];
+        for (var i = 0; i < faceData.Length; i += 4) { faceData[i] = 128; faceData[i + 1] = 128; faceData[i + 2] = 128; faceData[i + 3] = 255; }
+        for (var face = 0; face < 6; face++) writer.Write(faceData);
     }
 
     /// <summary>
@@ -341,11 +1115,16 @@ public static class CodMaterialConverter
         return result;
     }
 
-    /// <summary>VTF 7.2, full mip chain, no low-res thumbnail.</summary>
-    private static void WriteVtf(string path, Image image, int format, uint flags)
+    /// <summary>VTF 7.2, full mip chain (unless <paramref name="noMips"/>), no low-res thumbnail.</summary>
+    private static void WriteVtf(string path, Image image, int format, uint flags, Action<int, Image>? mipPostProcess = null, bool noMips = false)
     {
         var mips = new List<Image> { image };
-        while (mips[^1].W > 1 || mips[^1].H > 1) mips.Add(Half(mips[^1]));
+        while (!noMips && (mips[^1].W > 1 || mips[^1].H > 1))
+        {
+            var next = Half(mips[^1]);
+            mipPostProcess?.Invoke(mips.Count, next);
+            mips.Add(next);
+        }
         Vector3 reflectivity = default;
         for (var i = 0; i < image.P.Length; i += 4)
             reflectivity += new Vector3(MathF.Pow(image.P[i] / 255f, 2.2f), MathF.Pow(image.P[i + 1] / 255f, 2.2f), MathF.Pow(image.P[i + 2] / 255f, 2.2f));

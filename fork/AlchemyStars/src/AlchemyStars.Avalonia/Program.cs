@@ -63,6 +63,15 @@ internal static class Program
         }
         var qcIndex = Array.IndexOf(args, "--qc-smoke");
         if (qcIndex >= 0) return QcSmoke.Run(args.Skip(qcIndex + 1).ToArray());
+        if (GetOption(args, "--cw25-smoke") is { } cw25Output) return QcSmoke.RunCw25Synthetic(cw25Output);
+        if (GetOption(args, "--legacy-turnkey-smoke") is { } legacySmokeWeapon) return QcSmoke.RunLegacyTurnkeySmoke(legacySmokeWeapon);
+        // --legacy-build <iw7_x_mp,...|all-cached> [--no-compile]: regenerate into the default CW 2.5 test addon.
+        if (GetOption(args, "--legacy-build") is { } legacyBuildWeapons)
+            return QcSmoke.RunLegacyTurnkeySmoke(legacyBuildWeapons, LegacyCodTurnkeyService.DetectEnvironment().DefaultAddonOutput,
+                compile: !args.Contains("--no-compile", StringComparer.OrdinalIgnoreCase),
+                forceReExtract: args.Contains("--force-extract", StringComparer.OrdinalIgnoreCase));
+        if (args.Contains("--legacy-rebuild-cached", StringComparer.OrdinalIgnoreCase))
+            return QcSmoke.RunLegacyTurnkeySmoke("all-cached", LegacyCodTurnkeyService.DetectEnvironment().DefaultAddonOutput);
         var attachmentPackIndex = Array.IndexOf(args, "--att-pack-smoke");
         if (attachmentPackIndex >= 0) return AttachmentPackSmoke.Run(args.Skip(attachmentPackIndex + 1).ToArray());
         if (GetOption(args, "--axis-smoke") is { } axisDirectory)
@@ -175,6 +184,7 @@ internal static class Program
         "cod-weapons" => WorkspacePage.CodWeaponDb,
         "model-merger" => WorkspacePage.ModelMerger,
         "qc" => WorkspacePage.QcGenerator,
+        "legacy-qc" => WorkspacePage.LegacyQcGenerator,
         "settings" => WorkspacePage.Settings,
         "about" => WorkspacePage.About,
         _ => null,

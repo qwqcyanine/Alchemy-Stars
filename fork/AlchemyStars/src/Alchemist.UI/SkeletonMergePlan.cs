@@ -48,7 +48,10 @@ internal sealed class SkeletonMergePlan
         return plan;
     }
 
-    public static SkeletonMergePlan BuildAttachedDual(Part hands, Part weapon, string leftMount, string rightMount, byte[]? leftSnapshot = null, byte[]? rightSnapshot = null, string outputAxis = "source")
+    public static SkeletonMergePlan BuildAttachedDual(Part hands, Part weapon, string leftMount, string rightMount, byte[]? leftSnapshot = null, byte[]? rightSnapshot = null, string outputAxis = "source") =>
+        BuildAttachedDual(hands, weapon, weapon, leftMount, rightMount, leftSnapshot, rightSnapshot, outputAxis);
+
+    public static SkeletonMergePlan BuildAttachedDual(Part hands, Part leftWeapon, Part rightWeapon, string leftMount, string rightMount, byte[]? leftSnapshot = null, byte[]? rightSnapshot = null, string outputAxis = "source")
     {
         var plan = new SkeletonMergePlan();
         plan.NormalizeInputAxes = outputAxis?.Trim().ToLowerInvariant() is "x" or "y" or "z";
@@ -65,8 +68,8 @@ internal sealed class SkeletonMergePlan
             plan.AddModel(part, path, snapshot, 0, models[0], false, side, names);
         }
         AddPart(hands, null, null);
-        AddPart(new Part { FilePath = weapon.FilePath, Type = PartType.Weapon, ParentBoneTag = leftMount }, "left", plan.LeftWeaponNames);
-        AddPart(new Part { FilePath = weapon.FilePath, Type = PartType.Weapon, ParentBoneTag = rightMount }, "right", plan.RightWeaponNames);
+        AddPart(new Part { FilePath = leftWeapon.FilePath, Type = PartType.Weapon, ParentBoneTag = leftMount }, "left", plan.LeftWeaponNames);
+        AddPart(new Part { FilePath = rightWeapon.FilePath, Type = PartType.Weapon, ParentBoneTag = rightMount }, "right", plan.RightWeaponNames);
         if (plan.Skeleton.EnumerateRoots().Count() != 1) throw new InvalidDataException("Dual wield requires one connected skeleton.");
         plan.Skeleton.AssignBoneIndices();
         plan.Skeleton.GenerateGlobalTransforms();

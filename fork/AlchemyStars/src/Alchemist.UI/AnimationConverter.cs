@@ -182,7 +182,8 @@ namespace Alchemist.UI
 
         internal static SkeletonAnimation Bake(
             SkeletonMergePlan mergePlan, Animation animation, IKSettings lSettings, IKSettings rSettings,
-            bool bakeRelevantBonesOnly, bool matchOldCallOfDuty, int weaponFollowMode = 0, string followMount = "tag_weapon")
+            bool bakeRelevantBonesOnly, bool matchOldCallOfDuty, int weaponFollowMode = 0, string followMount = "tag_weapon",
+            bool smoothIkTransitions = false)
         {
             var skeleton = mergePlan.Skeleton;
             Logging.Logger.Info($"Attempting to convert: {animation.Name}");
@@ -454,6 +455,38 @@ namespace Alchemist.UI
                 SortStable(solver.MoverWeights);
                 if (solver.MoverWeights.Count > 0 && solver.MoverWeights[0].Frame > 0)
                     solver.MoverWeights.Insert(0, new(0, 0));
+            }
+
+            if (smoothIkTransitions)
+            {
+                static void SmoothStepRamps(List<AnimationKeyFrame<float, float>>? keys)
+                {
+                    if (keys is null || keys.Count < 2) return;
+                    var expanded = new List<AnimationKeyFrame<float, float>>(keys.Count * 4);
+                    for (var idx = 0; idx < keys.Count; idx++)
+                    {
+                        var cur = keys[idx];
+                        expanded.Add(cur);
+                        if (idx + 1 >= keys.Count) continue;
+                        var next = keys[idx + 1];
+                        var span = next.Frame - cur.Frame;
+                        if (span < 2f || MathF.Abs(next.Value - cur.Value) < 1e-4f) continue;
+                        var firstStep = (int)MathF.Floor(cur.Frame) + 1;
+                        var lastStep = (int)MathF.Ceiling(next.Frame) - 1;
+                        for (var f = firstStep; f <= lastStep; f++)
+                        {
+                            var t = Math.Clamp((f - cur.Frame) / span, 0f, 1f);
+                            var s = t * t * (3f - 2f * t);
+                            expanded.Add(new(f, cur.Value + (next.Value - cur.Value) * s));
+                        }
+                    }
+                    keys.Clear();
+                    keys.AddRange(expanded);
+                }
+                SmoothStepRamps(lSolver?.Weights);
+                SmoothStepRamps(rSolver?.Weights);
+                SmoothStepRamps(plSampler?.Weights);
+                SmoothStepRamps(prSampler?.Weights);
             }
 
             //var v = new (Vector3, Quaternion)[skeleton.Bones.Count];

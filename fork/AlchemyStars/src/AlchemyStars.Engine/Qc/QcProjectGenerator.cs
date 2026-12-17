@@ -45,7 +45,8 @@ public sealed record QcProjectRequest(
     IReadOnlyDictionary<string, string>? BlueprintFilled = null,
     string SubCategory = "",
     string Category = "",
-    QcTrivia? Trivia = null);
+    QcTrivia? Trivia = null,
+    bool SurfaceGgx = false);
 
 /// <summary>ARC9 SWEP.Trivia values typed by the user; blank Manufacturer/Caliber come from the CoD dump, other blanks are left out.</summary>
 public sealed record QcTrivia(string Manufacturer = "", string Caliber = "", string Country = "", string Weight = "");
@@ -70,7 +71,7 @@ public sealed record QcLocomotionScale(float Walk = 1, float Jog = 1, float Spri
 }
 
 /// <summary>Which weapon base the QC targets. Values match the saved project index (0 was the removed "Both").</summary>
-public enum QcTarget { MwBase = 1, Arc9 = 2 }
+public enum QcTarget { MwBase = 1, Arc9 = 2, Cw25 = 3 }
 
 public sealed record QcProjectResult(
     string ViewModelQc,
@@ -157,7 +158,8 @@ public static partial class QcProjectGenerator
     ];
 
     private static readonly string[] SkippedClips = ["branched", "transition", "additive", "pose", "settle", "non_loop", "override", "retracted", "hybrid", "nvg"];
-    private static readonly string[] SequenceClips = ["idle", "raise", "drop", "fire", "reload", "inspect", "melee", "selectsemi", "ads_up", "ads_down"];
+    private static readonly string[] SequenceClips = ["idle", "raise", "pullout", "drop", "putaway", "fire", "reload", "inspect", "melee", "selectsemi", "ads_up", "ads_down",
+        "gl_idle", "gl_fire", "gl_reload", "gl_togrenade", "gl_fromgrenade", "gl_raise", "gl_drop", "gl_ads_up", "gl_ads_down"];
 
     private static IReadOnlyList<(string Key, string Value)> Trivia(QcTrivia? typed, Cod20Stats? stats, Cod20Stats.Weapon? weapon)
     {
@@ -209,20 +211,27 @@ public static partial class QcProjectGenerator
             var bones = plan.Skeleton.Bones.Select(bone => bone.Name!).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var receiver = Token(weaponStem, weaponStem);
             var mwOnly = request.Target == QcTarget.MwBase;
+            var isArc9 = request.Target == QcTarget.Arc9;
+            var isCw25 = request.Target == QcTarget.Cw25;
             // MW Base official layout: v_/w_ carry only the receiver; attachments become separate bonemerged models.
             // Single-file layout keeps them as viewmodel bodygroups (SWEP attachments set ATTACHMENT.Bodygroups).
             var separate = mwOnly && request.MwLayout == QcMwLayout.Official;
             // Official layout titles fragment sections like Source-Files-MW-Public; the other layouts stay unchanged.
             string Heading(string title) => separate ? $"// {title}\n\n" : "";
-            var useMw = request.Target != QcTarget.Arc9;
-            var useArc9 = request.Target != QcTarget.MwBase;
-            // ARC9-COD2019 drives aim_blend (0 hip, 1 ADS); MW Base drives aim_offset. A blend can follow only one.
-            var aimParam = request.Target == QcTarget.Arc9 ? "aim_blend" : "aim_offset";
+            var useMw = mwOnly;
+            var useArc9 = isArc9;
+            // ARC9-COD2019 drives aim_blend (0 hip, 1 ADS); MW Base drives aim_offset. CW 2.5 uses procedural sights.
+            var aimParam = isArc9 ? "aim_blend" : "aim_offset";
             var (viewMeshes, worldMeshes, worldPlan) = WriteMeshes(output, staging, hands, weapon, receiver, groups, separate, request.IncludeHands, mwOnly);
 
             // Animations
             var clips = Clips(request.AnimationDirectory);
             var idle = clips.GetValueOrDefault("idle") ?? throw new InvalidDataException("动画目录缺少 idle / Animation folder has no idle clip.");
+            var cwGripPose = isCw25 ? (Find(clips, "pose_l_gripvert") ?? Find(clips, "pose_grip") ?? Find(clips, "grip_pose")) : null;
+            var cwGripTargetBone = isCw25 && cwGripPose is not null && bones.Contains("tag_ik_loc_le_foregrip") ? "tag_ik_loc_le_foregrip" : "";
+            var cwGripTargetLayer = isCw25 && cwGripPose is not null && cwGripTargetBone.Length == 0
+                ? GripTarget(plan, idle, cwGripPose, staging) : null;
+            var hasCwBakedGripSeqs = isCw25 && cwGripPose is not null;
             var lengths = new Dictionary<string, int> { ["idle"] = Bake(plan, idle, Path.Combine(output, "anims", "idle.smd")) };
             // IronSights only trims the CoD ADS hold pose (aim_offset) onto screen centre.
             var checkpoints = new Dictionary<string, int?>();
@@ -233,6 +242,9 @@ public static partial class QcProjectGenerator
             var transitionIncludes = new StringBuilder();
             var sequences = new List<string>();
             var sequenceSources = new Dictionary<string, string>();
+            static bool NeedsCwGripVariant(string seqName) =>
+                seqName is "idle" or "fire" or "fire_last" or "draw" or "draw_first" or "draw_quick" or "holster" or "holster_quick" or "melee"
+                || seqName.StartsWith("reload", StringComparison.Ordinal);
             foreach (var group in clips.Where(clip => SequenceName(clip.Key) is not null)
                 .GroupBy(clip => clip.Key.StartsWith("ads_", StringComparison.Ordinal) ? clip.Key : string.Join('_', clip.Key.Split('_').Where(token => token != "ads")))
                 .OrderBy(group => group.Key, StringComparer.Ordinal))
@@ -241,11 +253,26 @@ public static partial class QcProjectGenerator
                 if (hip.Value is null) continue;
                 var ads = group.FirstOrDefault(clip => clip.Key != hip.Key);
                 var name = SequenceName(group.Key)!;
-                if (hip.Key != "idle") lengths[name] = Bake(plan, hip.Value, Path.Combine(output, "anims", hip.Key + ".smd"), basePose: idle);
+                if (sequences.Contains(name)) continue;
+                if (hip.Key.StartsWith("pullout", StringComparison.Ordinal) && clips.ContainsKey("raise" + hip.Key[7..])) continue;
+                if (hip.Key.StartsWith("putaway", StringComparison.Ordinal) && clips.ContainsKey("drop" + hip.Key[7..])) continue;
+                var isNativeGripClip = hasCwBakedGripSeqs && name.EndsWith("_grip", StringComparison.Ordinal);
+                if (hip.Key != "idle")
+                {
+                    var hipSrc = isCw25 ? SmoothLeftHandReturnCast(hip.Value, staging, isNativeGripClip) : hip.Value;
+                    lengths[name] = isNativeGripClip
+                        ? Bake(plan, hipSrc, Path.Combine(output, "anims", hip.Key + ".smd"),
+                            layers: cwGripTargetLayer is { } gtl0 ? [gtl0] : null,
+                            basePose: idle, leftHandPose: cwGripPose!, leftIkTarget: cwGripTargetBone,
+                            smoothIkTransitions: true)
+                        : Bake(plan, hipSrc, Path.Combine(output, "anims", hip.Key + ".smd"), basePose: idle,
+                            smoothIkTransitions: isCw25);
+                }
                 if (LastCheckpoint(hip.Value) is { } checkpoint) checkpoints[name] = checkpoint;
-                if (useMw && name.StartsWith("reload", StringComparison.Ordinal) && MagSeatFrame(hip.Value) is { } seat) magSeats[name] = seat;
+                if ((useMw || isCw25) && name.StartsWith("reload", StringComparison.Ordinal) && MagSeatFrame(hip.Value) is { } seat) magSeats[name] = seat;
                 if (MagSwapFrame(hip.Value) is { } swap) magSwaps[name] = swap;
                 if (ads.Value is not null) Bake(plan, ads.Value, Path.Combine(output, "anims", ads.Key + ".smd"), basePose: idle);
+                var eventLines = Events(hip.Value, name).ToArray();
                 var body = new StringBuilder();
                 // MW Base plays Ads_In on its own clock but swaps to Idle + aim_offset at cycle 0.5, and the client starts the
                 // clip a frame or two after AimDelta (measured cycle 0.29 vs AimDelta 0.43), so the gun jumped at the swap.
@@ -258,19 +285,47 @@ public static partial class QcProjectGenerator
                     body.AppendLine($"\t\"anims/{ads.Key}.smd\"");
                     body.AppendLine("\t$include \"macros/aim_blend.qc\"");
                 }
-                foreach (var line in Events(hip.Value, name)) body.AppendLine("\t" + line);
+                foreach (var line in eventLines) body.AppendLine("\t" + line);
                 // ads_in/ads_out carry the ADS move themselves; aim_offset on top would apply it twice (akilo47 layers_noaim).
-                body.AppendLine(useMw && !adsInHeld && name is "ads_in" or "ads_out" ? "\t$include \"macros/layers_noaim.qc\"" : "\t$include \"macros/layers.qc\"");
-                // Full-length touch rules even where CoD frees the hand (ik_out/ik_in): Source stores the wrist relative to
-                // tag_ik_loc_le per source frame, so the hand keeps the clip's pose on the gun under walk/sprint layers, whose
-                // idle-baked arm deltas would otherwise pull it off the mag (official mcharlie reload_fast: range 0 0 50 50).
-                body.AppendLine("\t$include \"macros/ik.qc\"");
+                if (!hasCwBakedGripSeqs)
+                {
+                    body.AppendLine(useMw && !adsInHeld && name is "ads_in" or "ads_out" ? "\t$include \"macros/layers_noaim.qc\"" : "\t$include \"macros/layers.qc\"");
+                    // Full-length touch rules even where CoD frees the hand (ik_out/ik_in): Source stores the wrist relative to
+                    // tag_ik_loc_le per source frame, so the hand keeps the clip's pose on the gun under walk/sprint layers, whose
+                    // idle-baked arm deltas would otherwise pull it off the mag (official mcharlie reload_fast: range 0 0 50 50).
+                    body.AppendLine("\t$include \"macros/ik.qc\"");
+                }
                 body.AppendLine($"\tfps {Number(Fps)}");
                 body.AppendLine(name == "idle" ? "\tloop" : "\tsnap");
                 var sequenceFile = separate && (name is "ads_in" or "ads_out") ? adsSequences : basic;
                 sequenceFile.AppendLine($"$sequence \"{name}\" {{").Append(body).AppendLine("}").AppendLine();
                 sequences.Add(name);
                 sequenceSources[name] = body.ToString();
+
+                // CW 2.5 Alchemist foregrip bake: bake per-sequence *_grip SMDs with notetrack-driven left-hand IK + finger pose
+                // (ik_out/ik_in & fingers_out/fingers_in release the grip cleanly during reloads without Source delta-layer distortion).
+                if (hasCwBakedGripSeqs && NeedsCwGripVariant(name) && !clips.ContainsKey(hip.Key + "_grip"))
+                {
+                    var gripSeqName = name + "_grip";
+                    var gripSmdName = hip.Key + "_grip.smd";
+                    var gripSrc = hip.Key == "idle" ? hip.Value : SmoothLeftHandReturnCast(hip.Value, staging, isForegrip: true);
+                    lengths[gripSeqName] = Bake(plan, gripSrc, Path.Combine(output, "anims", gripSmdName),
+                        layers: cwGripTargetLayer is { } gtl ? [gtl] : null,
+                        basePose: hip.Key == "idle" ? null : idle,
+                        leftHandPose: cwGripPose!,
+                        leftIkTarget: cwGripTargetBone,
+                        smoothIkTransitions: true);
+                    if (magSeats.TryGetValue(name, out var gSeat)) magSeats[gripSeqName] = gSeat;
+                    if (checkpoints.TryGetValue(name, out var gCp)) checkpoints[gripSeqName] = gCp;
+                    var gripBody = new StringBuilder();
+                    gripBody.AppendLine($"\t\"anims/{gripSmdName}\"");
+                    foreach (var line in eventLines) gripBody.AppendLine("\t" + line);
+                    gripBody.AppendLine($"\tfps {Number(Fps)}");
+                    gripBody.AppendLine(name == "idle" ? "\tloop" : "\tsnap");
+                    basic.AppendLine($"$sequence \"{gripSeqName}\" {{").Append(gripBody).AppendLine("}").AppendLine();
+                    sequences.Add(gripSeqName);
+                    sequenceSources[gripSeqName] = gripBody.ToString();
+                }
             }
 
             // Pose-parameter layers (MW Base)
@@ -281,10 +336,12 @@ public static partial class QcProjectGenerator
             var missing = new List<string>();
             foreach (var (layer, source, loop) in LayerSources)
             {
+                // CW 2.5 uses procedural locomotion & sights; only foregrip IK pose layers are baked.
+                if (isCw25 && !layer.StartsWith("grip_", StringComparison.Ordinal)) continue;
                 // ARC9-only layer: MW Base's super sprint transitions carry the pose, and its output must stay unchanged.
                 if (useMw && layer == "super_sprint_offset") continue;
-                // Weapon clips first; shared locomotion (another gun's rig) only fills gaps.
-                var own = Find(clips, source);
+                // Weapon clips first; shared locomotion (another gun's rig) only fills gaps. IW7 names vertical grip pose "pose_grip" or "grip_pose".
+                var own = Find(clips, source) ?? (layer == "grip_vert_offset" ? (Find(clips, "pose_grip") ?? Find(clips, "grip_pose")) : null);
                 // MW Base holds ADS only through aim_offset (Ads_In then returns to Idle). Without ads_additive use the
                 // ads_up end pose; a shared ads_additive is the other rig's left arm and has no tag_ads move at all.
                 var adsHold = layer == "aim_offset" && own is null && useMw && clips.ContainsKey("ads_up")
@@ -362,7 +419,7 @@ public static partial class QcProjectGenerator
                     text.AppendLine($"$animation a_{layer} \"anims/{layer}.smd\" subtract a_idle_ref 0");
                 }
                 text.AppendLine().Append(Heading("Delta"));
-                if (useMw) LayerSequence(text, layer, layer, layer, upper, poses?.Count);
+                if (useMw || (isCw25 && layer.StartsWith("grip_", StringComparison.Ordinal))) LayerSequence(text, layer, layer, layer, upper, poses?.Count);
                 if (useArc9 && Arc9Params.TryGetValue(layer, out var arc9Param)) LayerSequence(text, layer, "a9_" + layer, arc9Param);
                 File.WriteAllText(Path.Combine(output, "additives", layer + ".qc"), text.ToString());
                 layers.Add(layer);
@@ -373,8 +430,9 @@ public static partial class QcProjectGenerator
             if (Directory.Exists(request.GripDirectory))
             {
                 // Source caps a model at 24 pose parameters; bullets_offset and the ARC9 ones come on top of the layers.
-                // ARC9-only: layers are not pose parameters there, aim_blend is.
-                var room = 24 - 1 - (useMw ? layers.Count : 1) - (useArc9 ? Arc9Params.Values.Distinct().Count() : 0);
+                // ARC9-only / CW 2.5: only grip pose parameters (plus aim_blend in ARC9) are declared.
+                var room = 24 - 1 - (useMw ? layers.Count : isCw25 ? layers.Count(l => l.StartsWith("grip_", StringComparison.Ordinal)) : 1)
+                    - (useArc9 ? Arc9Params.Values.Distinct().Count() : 0);
                 var foregrips = new Dictionary<(string Pose, string Mount), (Vector3 P, Quaternion Q)>();
                 foreach (var grip in CodGrips(request.GripDirectory))
                 {
@@ -396,7 +454,7 @@ public static partial class QcProjectGenerator
             // sprint_loop and super_sprint_loop are both driven by MW Base's sprint delta: never stack them.
             var commonLayers = layers.Where(layer => !layer.StartsWith("super_sprint", StringComparison.Ordinal)).ToArray();
             string? hold = null;
-            foreach (var (sequence, source) in Transitions)
+            if (!isCw25) foreach (var (sequence, source) in Transitions)
             {
                 var own = Find(clips, source);
                 var file = own ?? Find(locomotion, source);
@@ -476,9 +534,12 @@ public static partial class QcProjectGenerator
             if (separate)
                 File.WriteAllText(Path.Combine(output, "animations_ads.qc"), Heading("ADS sequences") + adsSequences);
             var arc9Layers = useArc9 ? layers.Where(Arc9Params.ContainsKey).Select(layer => "a9_" + layer).ToArray() : [];
-            // MW Base already stacks the grip layers through commonLayers; ARC9 alone sets them in CustomPoseParamsHandler.
-            string[] gripLayers = useArc9 && !useMw ? [.. codGripPoses.Values.Distinct()] : [];
-            arc9Layers = [.. arc9Layers, .. gripLayers];
+            // MW Base already stacks the grip layers through commonLayers; ARC9 sets them via pose parameters;
+            // CW 2.5 uses Alchemist-baked *_grip sequences when available so Source addlayer+ikrule never distort the arm.
+            string[] gripLayers = isCw25
+                ? [.. layers.Where(l => l.StartsWith("grip_", StringComparison.Ordinal)).Distinct()]
+                : useArc9 && !useMw ? [.. codGripPoses.Values.Distinct()] : [];
+            arc9Layers = [.. arc9Layers, .. (hasCwBakedGripSeqs ? [] : gripLayers)];
             string AddLayers(IEnumerable<string> names) => string.Concat(names.Select(layer => $"addlayer \"{layer}\"\n"));
             File.WriteAllText(Path.Combine(output, "macros", "layers.qc"), AddLayers((useMw ? commonLayers : []).Concat(arc9Layers)));
             File.WriteAllText(Path.Combine(output, "macros", "layers_super.qc"), AddLayers((useMw
@@ -502,6 +563,7 @@ public static partial class QcProjectGenerator
                 + (sockets.Count > 0 ? $", {sockets.Count} attachment sockets left to the att_*.mdl" : "") + ")");
             if (budget > MaxStudioBones)
                 notes.Add($"WARNING: {budget} bones exceed studiomdl's {MaxStudioBones}; remove attachments that add bones or split them into att_*.mdl (MW Base layout)");
+            var viewOrigin = isCw25 ? SkeletonBoneInRoot(plan.Skeleton, "tag_view") : Vector3.Zero;
             if (separate)
             {
                 // akilo47 split: arm rig plus c_hands transforms, weapon bones, and c_hands bonemerge in its own file.
@@ -518,7 +580,7 @@ public static partial class QcProjectGenerator
             }
             else
             {
-                File.WriteAllText(Path.Combine(output, "bones.qci"), DefineBones(viewBones, null));
+                File.WriteAllText(Path.Combine(output, "bones.qci"), DefineBones(viewBones, null, -viewOrigin));
                 File.WriteAllText(Path.Combine(output, "bones_chands.qci"), chands.Definitions.TrimEnd() + "\n\n" + chands.Bonemerge);
                 File.WriteAllText(Path.Combine(output, "bones_worldmodel.qci"), DefineBones(worldPlan.Skeleton, HandBone));
             }
@@ -529,14 +591,21 @@ public static partial class QcProjectGenerator
             var materials = string.IsNullOrWhiteSpace(request.MaterialsPath) ? $"models/weapons/{weaponName}/" : request.MaterialsPath.Trim();
             var common = $"$surfaceprop \"weapon\"\n$contents \"solid\"\n$illumposition 0 0 0\n$mostlyopaque\n$cdmaterials \"{materials}\"\n";
             // VMT/VTF land in <output>/materials/<cdmaterials>, ready to copy into the addon next to models/ and lua/.
+            var envStyle = request.Target switch
+            {
+                QcTarget.Arc9 => VmtEnvmapStyle.Arc9,
+                QcTarget.Cw25 => VmtEnvmapStyle.Cw25,
+                _ => VmtEnvmapStyle.MwBase,
+            };
             var materialLog = request.ConvertMaterials
                 ? CodMaterialConverter.Convert(request.Parts.Select(part => part.FilePath), Path.Combine(output, "materials", materials.Replace('/', Path.DirectorySeparatorChar)),
-                    materials, request.Target == QcTarget.Arc9 ? VmtEnvmapStyle.Arc9 : VmtEnvmapStyle.MwBase,
-                    request.MaterialMaxSize)
+                    materials, envStyle, request.MaterialMaxSize, surfaceGgx: request.SurfaceGgx)
                 : null;
             // One sound script per weapon, in the folder its base auto-loads: MW Base mw_loader IncludeDir("weapons/mg_base/modules/sounds")
-            // (official mw_sounds_ar_akilo47.lua); ARC9 packs keep theirs in lua/arc9/shared (arc9_modern_warfare_classic).
+            // (official mw_sounds_ar_akilo47.lua); ARC9 packs keep theirs in lua/arc9/shared; CW 2.5 uses lua/weapons/cw_<id>/sh_sounds.lua.
+            var cwId = MwBaseLua.Identifier(weaponName);
             var soundScript = string.IsNullOrWhiteSpace(request.SoundDirectory) ? null
+                : isCw25 ? Path.Combine(output, "lua", "weapons", "cw_" + cwId, "sh_sounds.lua")
                 : Path.Combine(output, "lua", mwOnly ? Path.Combine("weapons", "mg_base", "modules", "sounds") : Path.Combine("arc9", "shared"),
                     (mwOnly ? "mw_sounds_" : "sh_arc9_") + weaponName + ".lua");
             if (soundScript is not null)
@@ -546,12 +615,12 @@ public static partial class QcProjectGenerator
             }
             // Fire: CoD layers shot + mech + lfe per shot; pre-mixed into one wav per variant for Source.
             var fire = soundScript is null || CodFireSound.Token(weapon.FilePath) is not { } codToken ? null
-                : CodFireSound.Build(request.SoundDirectory!.Trim(), output, weaponName, codToken, soundScript, tail: useArc9);
+                : CodFireSound.Build(request.SoundDirectory!.Trim(), output, weaponName, codToken, soundScript, tail: useArc9, cw25: isCw25);
             if (fire is not null) notes.AddRange(fire.Log.Select(line => "fire sound: " + line));
             // Foley: aliases the 5004 events fire -> exported files copied to sound/ and registered by sound.Add.
             var sounds = soundScript is null ? null
-                : CodSoundResolver.Resolve(CodSoundResolver.Aliases(sequenceSources.Values), request.SoundDirectory!.Trim(), output, weaponName, soundScript);
-            var melee = soundScript is null || CodFireSound.Token(weapon.FilePath) is not { } meleeToken ? null
+                : CodSoundResolver.Resolve(CodSoundResolver.Aliases(sequenceSources.Values), request.SoundDirectory!.Trim(), output, weaponName, soundScript, cw25: isCw25);
+            var melee = isCw25 || soundScript is null || CodFireSound.Token(weapon.FilePath) is not { } meleeToken ? null
                 : CodSoundResolver.Melee(request.SoundDirectory!.Trim(), output, meleeToken, arc9: !mwOnly);
             if (mwOnly)
             {
@@ -567,15 +636,37 @@ public static partial class QcProjectGenerator
                 // attachment bonemerged onto tag_sight_on2 etc. would read an unset matrix and float off the gun, and the
                 // ikrule touch targets would leave the hands with nothing to reach. All weapon/attachment tags qualify.
                 var keep = groups.SelectMany(group => group).SelectMany(item => Plan([item.Part with { ParentBoneTag = "" }]).Skeleton.Bones.Select(bone => bone.Name!))
-                    .Append(LeftIk.TargetBone).Append(RightIk.TargetBone).Concat(SightMounts).Where(name => bones.Contains(name) && !sockets.Contains(name))
+                    .Append(LeftIk.TargetBone).Append(RightIk.TargetBone).Concat(SightMounts)
+                    .Concat(["tag_elo", "tag_thermal", "tag_phase", "tag_smart", "tag_silencer", "tag_folding_grip", "tag_grip_attach", "tag_laser"])
+                    .Where(name => bones.Contains(name) && !sockets.Contains(name))
                     .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal);
                 File.AppendAllText(Path.Combine(output, separate ? "bones_weapon.qc" : "bones.qci"), "\n// Bonemerge and IK targets\n" + Bonemerges(keep));
-                // ARC9 bonemerges pack parts (BoneMerge = true) onto the world model too.
-                if (useArc9)
+                var hasStrap = viewMeshes.Contains("$bodygroup \"strap\"", StringComparison.Ordinal);
+                if (hasStrap && !separate)
+                {
+                    var strapJiggle = JiggleStrapBones(viewBones);
+                    if (strapJiggle.Length > 0)
+                        File.AppendAllText(Path.Combine(output, "bones.qci"), "\n// Sling strap physics\n" + strapJiggle);
+                }
+                // ARC9 and CW 2.5 attach pack parts onto the world model too.
+                if (useArc9 || isCw25)
                 {
                     var worldNames = worldPlan.Skeleton.Bones.Select(bone => bone.Name!).ToHashSet(StringComparer.OrdinalIgnoreCase);
                     File.AppendAllText(Path.Combine(output, "bones_worldmodel.qci"), "\n// Bonemerge targets\n" + Bonemerges(keep.Where(worldNames.Contains)));
+                    if (hasStrap)
+                    {
+                        var worldStrapJiggle = JiggleStrapBones(worldBones);
+                        if (worldStrapJiggle.Length > 0)
+                            File.AppendAllText(Path.Combine(output, "bones_worldmodel.qci"), "\n// Sling strap physics\n" + worldStrapJiggle);
+                    }
                 }
+            }
+            string? cwWorldIdle = null;
+            if (isCw25)
+            {
+                var wIdlePath = Path.Combine(output, "anims", "w_idle.smd");
+                WriteWorldIdleSmd(Path.Combine(output, "anims", "idle.smd"), worldPlan.Skeleton, wIdlePath);
+                cwWorldIdle = "anims/w_idle.smd";
             }
             var viewQc = Path.Combine(output, "weapon_viewmodel.qc");
             var worldQc = Path.Combine(output, "weapon_worldmodel.qc");
@@ -583,8 +674,11 @@ public static partial class QcProjectGenerator
             else
             {
                 var arc9Params = arc9Layers.Except(gripLayers).Select(layer => Arc9Params[layer[3..]]).Concat(gripLayers);
+                var poseParams = isCw25 ? gripLayers
+                    : (useMw ? layers : []).Concat(arc9Params).Append(aimParam).Distinct();
+                IReadOnlyList<string> activeLayers = isCw25 ? gripLayers : layers;
                 WriteCombinedEntries(viewQc, worldQc, request.Target, modelDirectory, weaponName, common, receiver,
-                    (useMw ? layers : []).Concat(arc9Params).Append(aimParam).Distinct(), layers, useArc9);
+                    poseParams, activeLayers, useArc9, viewOrigin, cwWorldIdle);
             }
             if (mwOnly && request.MwLayout == QcMwLayout.SingleFile)
             {
@@ -601,9 +695,12 @@ public static partial class QcProjectGenerator
                 }
             }
 
-            // COD20 numbers: the gun by its CoD token (sm_pmike), parts by name under the gun's prefix.
+            // COD20/IW7 numbers: prefer explicit ModelPath name (e.g. iw7_m1c vs shared weapon_m1_vm_camo), then receiver token.
             var stats = Cod20Stats.Load(request.StatsFile);
-            var codStats = stats is not null && CodFireSound.Token(weapon.FilePath) is { } statsToken ? stats.Find(statsToken) : null;
+            var codStats = stats is null ? null
+                : (request.ModelPath.Trim().Length > 0 ? stats.Find(weaponName) : null)
+                    ?? (CodFireSound.Token(weapon.FilePath) is { } statsToken ? stats.Find(statsToken) : null)
+                    ?? stats.Find(weaponName) ?? stats.Find(weaponStem);
             if (stats is not null) notes.Add(codStats is null ? "COD20 stats: no weapon for this receiver" : $"COD20 stats: {codStats.Name}");
             var partMods = codStats is null || stats is null ? null : groups.SelectMany(group => group).ToDictionary(item => item.Token,
                 item => stats.PartMods(codStats, item.Token, QcAttachments.Capacity(item.Token)));
@@ -618,10 +715,15 @@ public static partial class QcProjectGenerator
                 .Select(item => (item.Token, Icon: AttachmentIcon(request.IconDirectory, item.Part.FilePath, Path.Combine(output, "materials"), $"{materials.TrimEnd('/')}/icons/{item.Token}")))
                 .Where(item => item.Icon is not null).ToDictionary(item => item.Token, item => item.Icon!);
             var pack = AttachmentPackParts(output, request.Target);
+            HashSet<string>? allowedPackClasses = codStats?.AllowedViewModels is { } avms
+                ? avms.Select(AttachmentPackClass).ToHashSet(StringComparer.OrdinalIgnoreCase)
+                : null;
+            if (allowedPackClasses is not null)
+                pack = pack.Where(p => allowedPackClasses.Contains(p.Class)).ToList();
             notes.Add(pack.Count == 0 ? "CoD attachment pack: none next to the output (generate the pack first)" : $"CoD attachment pack: {pack.Count} parts");
             // The user's model name (sm_pmike) is often shorter than CoD's: also try the receiver's (vm_jup_jp03_sm_pmike_rec_000).
             var codName = ReceiverName().Match(weaponStem) is { Success: true } receiverName ? receiverName.Groups[1].Value : weaponName;
-            if (!mwOnly)
+            if (isArc9)
             {
                 // ARC9: one combined model, bodygroup attachments driven by AttachmentElements.
                 var arc9Sequences = sequences.ToDictionary(name => name, name => (lengths.GetValueOrDefault(name, 1), checkpoints.GetValueOrDefault(name), sequenceSources[name]));
@@ -629,22 +731,93 @@ public static partial class QcProjectGenerator
                 if (useArc9 && layers.Contains("super_sprint_loop")) arc9Sequences["super_sprint_idle"] = (lengths["idle"], null, "");
                 var adsUp = Path.Combine(output, "anims", "ads_up.smd");
                 var sight = File.Exists(adsUp) ? SolveSight(Path.Combine(output, "anims", "idle.smd"), adsUp) : null;
-                // Each barrel carries its own tag_silencer; the combined model has one, so Arc9Lua moves that bone per barrel element.
-            var muzzleOffsets = new Dictionary<string, System.Numerics.Vector3>(StringComparer.OrdinalIgnoreCase);
-            foreach (var group in groups)
-            {
-                var tips = group.Select(item => (item.Token, Tags: BarrelTags(Plan([item.Part with { ParentBoneTag = "" }]).Skeleton))).ToArray();
-                if (!tips[0].Tags.TryGetValue("tag_silencer", out var home)) continue;
-                foreach (var (token, tags) in tips.Skip(1))
-                    if (tags.TryGetValue("tag_silencer", out var tip) && (tip.P - home.P).Length() > 0.01f)
-                        muzzleOffsets[token] = tip.P - home.P; // tag_barrel_attach frame = tag_silencer's parent
-            }
-            var arc9Lua = Arc9Lua.Write(output, new(weaponName, $"models/{modelDirectory}v_{weaponName}.mdl", $"models/{modelDirectory}w_{weaponName}.mdl",
-                    groups.Select(group => group.Select(item => (item.Token, RootBone(item.Part.FilePath))).ToArray()).ToArray(), arc9Sequences, sight, request.PrintName.Trim(), sounds?.Aliases.Keys.ToHashSet(), BulletBones(plan.Skeleton), magSwaps,
-                    emptyDefaults, suppressed, fire, codStats, partMods, partNames, partIcons, pack, bones, request.SubCategory.Trim(),
-                    WeaponIcon(request.IconDirectory, weaponName, codName, Path.Combine(output, "materials"), notes, arc9: true), muzzleOffsets, codGripPoses, BarrelTags(plan.Skeleton),
-                    request.Category.Trim(), codStats is null ? null : stats!.Description(codStats), PartStrings("_desc"), Trivia(request.Trivia, stats, codStats), melee));
+                var muzzleOffsets = CollectMuzzleOffsets(groups);
+                var arc9Lua = Arc9Lua.Write(output, new(weaponName, $"models/{modelDirectory}v_{weaponName}.mdl", $"models/{modelDirectory}w_{weaponName}.mdl",
+                        groups.Select(group => group.Select(item => (item.Token, RootBone(item.Part.FilePath))).ToArray()).ToArray(), arc9Sequences, sight, request.PrintName.Trim(), sounds?.Aliases.Keys.ToHashSet(), BulletBones(plan.Skeleton), magSwaps,
+                        emptyDefaults, suppressed, fire, codStats, partMods, partNames, partIcons, pack, bones, request.SubCategory.Trim(),
+                        WeaponIcon(request.IconDirectory, weaponName, codName, Path.Combine(output, "materials"), notes, arc9: true), muzzleOffsets, codGripPoses, BarrelTags(plan.Skeleton),
+                        request.Category.Trim(), codStats is null ? null : stats!.Description(codStats), PartStrings("_desc"), Trivia(request.Trivia, stats, codStats), melee));
                 return new(viewQc, worldQc, sequences, layers, missing, LuaDirectory: arc9Lua, MaterialLog: materialLog, Sounds: sounds, Notes: notes);
+            }
+            if (isCw25)
+            {
+                var cwSequences = sequences.ToDictionary(name => name,
+                    name => (lengths.GetValueOrDefault(name, 1), magSeats.TryGetValue(name, out var seat) ? seat : checkpoints.GetValueOrDefault(name), sequenceSources[name]));
+                var idleSmd = Path.Combine(output, "anims", "idle.smd");
+                var adsUp = Path.Combine(output, "anims", "ads_up.smd");
+                var sight = File.Exists(adsUp) ? SolveCwSight(idleSmd, adsUp) : null;
+                var cwPack = Cw25AttachmentPackParts(output);
+                if (allowedPackClasses is not null)
+                    cwPack = cwPack.Where(p => allowedPackClasses.Contains(p.Class)).ToList();
+                if (cwPack.Count > 0) notes.Add($"CoD attachment pack (CW 2.5): {cwPack.Count} parts");
+                if (gripLayers.Contains("grip_vert_offset"))
+                {
+                    foreach (var gp in cwPack.Where(p => p.Category == "grips"))
+                        codGripPoses.TryAdd(gp.Class, "grip_vert_offset");
+                }
+                var animsDir = Path.Combine(output, "anims");
+                var opticSights = SolveCwOpticSights(animsDir, idleSmd, adsUp, cwPack);
+                var backupSights = SolveCwBackupSights(animsDir, idleSmd, cwPack);
+                var wmCenter = SmdBoundsCenter(Path.Combine(output, "meshes", $"w_{receiver}.smd"));
+                var wmOffset = SolveCwWorldModel(idleSmd, worldPlan.Skeleton);
+                var muzzleOffsets = CollectMuzzleOffsets(groups);
+                var sightBgIndex = BodygroupIndex(viewMeshes, "tag_sight");
+                var strapBgIndex = BodygroupIndex(viewMeshes, "strap");
+                var handguardBgIndex = BodygroupIndex(viewMeshes, "handguard");
+                var railLaserBgIndex = BodygroupIndex(viewMeshes, "rail_laser");
+                var hasLaserTop = viewMeshes.Contains("_laser_top.smd", StringComparison.Ordinal);
+                var hasLaserSide = viewMeshes.Contains("_laser_side.smd", StringComparison.Ordinal);
+                var (selectIcon, slotIcons) = Cw25Icons(request.IconDirectory, weaponName, codName, codStats?.Name,
+                    Path.Combine(output, "materials"), materials, notes);
+                var vfxSearch = !string.IsNullOrWhiteSpace(request.IconDirectory) ? request.IconDirectory : Path.GetDirectoryName(weapon.FilePath);
+                var particlePcf = CodParticleGenerator.GenerateCw25MuzzleParticles(output, vfxSearch, notes);
+                // Built-in holo/reflex iron sights (sight glass on the gun itself, or tag_reticle_invis / tag_glass_hip on non-snipers).
+                var isSniperClass = string.Equals(codStats?.WeapClass, "sniper", StringComparison.OrdinalIgnoreCase);
+                var ironReticle = (Directory.Exists(Path.Combine(output, "materials"))
+                    && Directory.EnumerateFiles(Path.Combine(output, "materials"), "*.vmt", SearchOption.AllDirectories)
+                        .Select(Path.GetFileNameWithoutExtension)
+                        .Any(name => name is not null && BuiltInHoloGlass().IsMatch(name) && !name.Contains("scope", StringComparison.OrdinalIgnoreCase)))
+                    || (!isSniperClass && (bones.Contains("tag_reticle_invis") || bones.Contains("tag_glass_hip")));
+                if (ironReticle) notes.Add("CW 2.5: built-in holo iron sight, drawing the IW7 reflex dot");
+                var integratedM203 = (codStats?.Attachments?.Contains("glarclassic", StringComparer.OrdinalIgnoreCase) == true
+                    || weaponName.Contains("arclassic", StringComparison.OrdinalIgnoreCase))
+                    && cwSequences.ContainsKey("gl_fire") && cwSequences.ContainsKey("gl_reload");
+                (Vector3 Pos, Vector3 Ang)? m203Sight = null;
+                if (integratedM203)
+                {
+                    var glIdleSmd = Path.Combine(animsDir, "gl_idle.smd");
+                    var glAdsUpSmd = Path.Combine(animsDir, "gl_ads_up.smd");
+                    if (File.Exists(glIdleSmd) && File.Exists(glAdsUpSmd))
+                        m203Sight = SolveCwSight(glIdleSmd, glAdsUpSmd);
+                    notes.Add("CW 2.5: integrated non-removable M203 UGBL with original OSA GL animations");
+                }
+                var akimbo = TryGenerateCw25Akimbo(request, hands, weapon, clips, output, staging, modelDirectory, weaponName, materials, common, envStyle, viewOrigin, notes);
+                HashSet<string>? resolvedSounds = sounds?.Aliases.Keys.ToHashSet();
+                if (akimbo is not null)
+                {
+                    foreach (var (akName, akSeq) in akimbo.Sequences)
+                        cwSequences[akName] = akSeq;
+                    if (soundScript is not null)
+                    {
+                        var akSounds = CodSoundResolver.Resolve(CodSoundResolver.Aliases(akimbo.Sequences.Values.Select(v => v.Body)),
+                            request.SoundDirectory!.Trim(), output, weaponName, soundScript, cw25: true);
+                        if (akSounds is not null)
+                        {
+                            resolvedSounds ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            foreach (var k in akSounds.Aliases.Keys) resolvedSounds.Add(k);
+                        }
+                    }
+                }
+                var cwLua = Cw25Lua.Write(output, new(weaponName, $"models/{modelDirectory}v_{weaponName}.mdl", $"models/{modelDirectory}w_{weaponName}.mdl",
+                    request.IncludeHands, groups.Select(group => group.Select(item => (item.Token, RootBone(item.Part.FilePath))).ToArray()).ToArray(),
+                    cwSequences, sight, wmCenter, request.PrintName.Trim(), resolvedSounds, emptyDefaults, suppressed, fire,
+                    codStats, partMods, partNames, partIcons, cwPack, bones, request.SubCategory.Trim(), request.Category.Trim(),
+                    muzzleOffsets, codGripPoses, gripLayers, opticSights, sightBgIndex, strapBgIndex,
+                    handguardBgIndex, railLaserBgIndex, hasLaserTop, hasLaserSide, backupSights, wmOffset,
+                    selectIcon, slotIcons, particlePcf, ironReticle, integratedM203, m203Sight, akimbo));
+                return new(viewQc, worldQc, sequences, activeLayersList(gripLayers), missing,
+                    AttachmentQcs: akimbo is not null ? [akimbo.QcFile] : null,
+                    LuaDirectory: cwLua, MaterialLog: materialLog, Sounds: sounds, Notes: notes);
             }
             var attachmentDirectory = $"{modelDirectory}attachments/{weaponName}/";
             var attachmentQcs = separate ? WriteAttachmentModels(output, staging, groups, attachmentDirectory, common, clips) : [];
@@ -690,10 +863,14 @@ public static partial class QcProjectGenerator
             return null;
         return StartAlias().Replace(clip, match => match.Value switch
         {
-            "raise" => "draw",
-            "drop" => "holster",
+            "raise" or "pullout" => "draw",
+            "drop" or "putaway" => "holster",
             "ads_up" => "ads_in",
             "ads_down" => "ads_out",
+            "gl_raise" => "gl_draw",
+            "gl_drop" => "gl_holster",
+            "gl_ads_up" => "gl_ads_in",
+            "gl_ads_down" => "gl_ads_out",
             _ => "semi",
         });
     }
@@ -703,7 +880,9 @@ public static partial class QcProjectGenerator
     {
         note = note.Trim();
         if (note.StartsWith("ps_", StringComparison.OrdinalIgnoreCase)) note = note[3..];
-        if (note.Contains("wfoly", StringComparison.OrdinalIgnoreCase))
+        if (note.Contains("wfoly", StringComparison.OrdinalIgnoreCase)
+            || note.Contains("wpfoly", StringComparison.OrdinalIgnoreCase)
+            || (note.StartsWith("weap_", StringComparison.OrdinalIgnoreCase) && note.EndsWith("_plr", StringComparison.OrdinalIgnoreCase)))
             return $"{{ event 5004 {frame} \"{note}\" }}";
         var hand = IkHand().Match(note);
         if (hand.Success)
@@ -750,7 +929,8 @@ public static partial class QcProjectGenerator
     }
 
     [GeneratedRegex(@"^\$sequence ""melee_(hit|miss)_\d+"" \{")] private static partial Regex MeleeSequence();
-    [GeneratedRegex(@"^[vw]m_(.+?)_rec(?:_|$)", RegexOptions.IgnoreCase)] private static partial Regex ReceiverName();
+    [GeneratedRegex(@"^(?:viewmodel_|[vw]m_)(.+?)_rec(?:_|$)", RegexOptions.IgnoreCase)] private static partial Regex ReceiverName();
+    [GeneratedRegex(@"sightglass|sights?_glass|sightalpha|sights_holo|sights_trans", RegexOptions.IgnoreCase)] private static partial Regex BuiltInHoloGlass();
 
     private static IEnumerable<string> Events(string file, string sequence)
     {
@@ -812,14 +992,282 @@ public static partial class QcProjectGenerator
     private static SkeletonMergePlan Plan(IEnumerable<ModelPartSpec> parts) =>
         SkeletonMergePlan.Build(parts.Select(AnimationExportEngine.ToCompatibilityPart), false);
 
+    private static IReadOnlyList<string> activeLayersList(string[] gripLayers) => gripLayers;
+
+    private static Dictionary<string, Vector3> CollectMuzzleOffsets(IReadOnlyList<(ModelPartSpec Part, string Token)[]> groups)
+    {
+        var muzzleOffsets = new Dictionary<string, Vector3>(StringComparer.OrdinalIgnoreCase);
+        foreach (var group in groups)
+        {
+            var tips = group.Select(item => (item.Token, Tags: BarrelTags(Plan([item.Part with { ParentBoneTag = "" }]).Skeleton))).ToArray();
+            if (!tips[0].Tags.TryGetValue("tag_silencer", out var home)) continue;
+            foreach (var (token, tags) in tips.Skip(1))
+                if (tags.TryGetValue("tag_silencer", out var tip) && (tip.P - home.P).Length() > 0.01f)
+                    muzzleOffsets[token] = tip.P - home.P;
+        }
+        return muzzleOffsets;
+    }
+
     /// <summary>
-    /// ARC9 IronSights reproducing CoD's ADS pose: the rigid move of tag_sight_on (in tag_view space) from the hip idle to
+    /// CW 2.5 IronsightPos / IronsightAng reproducing CoD's ADS pose. CW 2.5 rotates FIRST
+    /// (R = Ry(-ax) * Rz(ay) * Rx(az)) and translates SECOND in that rotated frame (Right*px + Forward*py + Up*pz).
+    /// </summary>
+    public static (Vector3 Pos, Vector3 Ang)? SolveCwSight(string idleSmd, string adsSmd)
+    {
+        // The delta is rigid, so any gun bone gives the same answer. Weapons without tag_sight_on (Erad, KBS Longbow, Revolver,
+        // Chargeshot, Cheytac...) used to get IronsightPos 0,0,0 and no ADS at all.
+        foreach (var bone in new[] { "tag_sight_on", "j_gun", "tag_weapon" })
+            if (BoneInView(idleSmd, bone) is { } hip && BoneInView(adsSmd, bone) is { } ads)
+                return SolveCwSightFromPoses(hip, ads);
+        return null;
+    }
+
+    internal static (Vector3 Pos, Vector3 Ang) SolveCwSightFromPoses((Vector3 P, Quaternion Q) hip, (Vector3 P, Quaternion Q) ads)
+    {
+        var (t, q) = Mul(ads, Inverse(hip));
+        Vector3 Column(Vector3 axis) => Vector3.Transform(axis, q);
+        var (x, y, z) = (Column(Vector3.UnitX), Column(Vector3.UnitY), Column(Vector3.UnitZ));
+        const float Degrees = 180 / MathF.PI;
+        var ay = MathF.Asin(Math.Clamp(x.Y, -1, 1));
+        var ax = MathF.Atan2(x.Z, x.X);
+        var az = MathF.Atan2(-z.Y, y.Y);
+        var tLocal = Vector3.Transform(t, Quaternion.Conjugate(q));
+        return (new Vector3(-tLocal.Y, tLocal.X, tLocal.Z), new Vector3(ax, ay, az) * Degrees);
+    }
+
+    private static Dictionary<string, (Vector3 Pos, Vector3 Ang)> SolveCwOpticSights(string animsDir, string idleSmd, string adsSmd, IReadOnlyList<Cw25PackPart> pack)
+    {
+        var result = new Dictionary<string, (Vector3 Pos, Vector3 Ang)>(StringComparer.Ordinal);
+        foreach (var part in pack)
+        {
+            if (part.Category != "sights" || part.AimKey is null || part.ReticleLocal is not { } reticleLocal) continue;
+            if (BoneInView(idleSmd, part.Mount) is not { } mountPose) continue;
+            var reticleInView = mountPose.P + Vector3.Transform(reticleLocal, mountPose.Q);
+            var isMagnified = part.Class.Contains("acog", StringComparison.OrdinalIgnoreCase)
+                || part.Class.Contains("fourx", StringComparison.OrdinalIgnoreCase)
+                || part.Class.Contains("scope", StringComparison.OrdinalIgnoreCase)
+                || part.Class.Contains("hybrid", StringComparison.OrdinalIgnoreCase);
+
+            // Prefer CoD's authored per-optic ADS clip (ads_up_acog, ads_up_elo, ads_up_reflex...) for authentic eye relief.
+            // In CoD, magnified optics also zoom the viewmodel FOV (~32° vs CW 2.5 PiP's unzoomed 48° outer viewmodel), so pull PiP
+            // scopes 0.71x closer along X so the scope housing subtends the exact same ~35.7% screen width as in IW7.
+            float eyeDist = isMagnified ? 5.2f : 8.5f;
+            var opticAdsSmd = FindOpticAdsSmd(animsDir, part.Class, part.Mount);
+            if (opticAdsSmd is not null && BoneInView(opticAdsSmd, part.Mount) is { } adsMount)
+            {
+                var adsReticle = adsMount.P + Vector3.Transform(reticleLocal, adsMount.Q);
+                eyeDist = isMagnified ? adsReticle.X * 0.71f : adsReticle.X;
+            }
+            var targetReticle = new Vector3(eyeDist, 0, 0);
+            var targetQ = opticAdsSmd is not null && BoneInView(opticAdsSmd, part.Mount) is { } am ? am.Q : mountPose.Q;
+            result[part.AimKey] = SolveCwSightFromPoses((reticleInView, mountPose.Q), (targetReticle, targetQ));
+        }
+        return result;
+    }
+
+    private static Dictionary<string, (Vector3 Pos, Vector3 Ang)> SolveCwBackupSights(string animsDir, string idleSmd, IReadOnlyList<Cw25PackPart> pack)
+    {
+        var result = new Dictionary<string, (Vector3 Pos, Vector3 Ang)>(StringComparer.Ordinal);
+        foreach (var part in pack)
+        {
+            if (part.Category != "sights" || part.BackupReticleLocal is not { } backupLocal) continue;
+            if (BoneInView(idleSmd, part.Mount) is not { } mountPose) continue;
+            var cantedPosHip = mountPose.P + Vector3.Transform(backupLocal, mountPose.Q);
+            var cantedRotHip = Quaternion.Normalize(mountPose.Q * Quaternion.CreateFromAxisAngle(Vector3.UnitX, part.BackupRollDeg * MathF.PI / 180f));
+
+            float eyeDist = 7.1f;
+            var isAdsSmd = Path.Combine(animsDir, "ads_up_acog_is.smd");
+            if (File.Exists(isAdsSmd) && BoneInView(isAdsSmd, part.Mount) is { } adsMount)
+                eyeDist = (adsMount.P + Vector3.Transform(backupLocal, adsMount.Q)).X * 0.71f;
+
+            result[part.Class] = SolveCwSightFromPoses((cantedPosHip, cantedRotHip), (new Vector3(eyeDist, 0, 0), Quaternion.Identity));
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Solves CW 2.5 WMPos / WMAng aligning the worldmodel's weapon root bone (parented at origin of ValveBiped.Bip01_R_Hand
+    /// with $origin 0 0 0 -90) to CoD's right-hand grip pose in idle.smd via ValveBipedBones.qci's j_wrist_ri -> Bip01_R_Hand offset.
+    /// </summary>
+    public static (Vector3 Pos, Vector3 Ang)? SolveCwWorldModel(string idleSmd, Skeleton worldSkeleton)
+    {
+        if (!File.Exists(idleSmd) || worldSkeleton.Bones.Count == 0) return null;
+        var worldRoot = worldSkeleton.Bones[0].Name!;
+        if (BoneInView(idleSmd, "j_wrist_ri") is not { } wrist) return null;
+        var gun = BoneInView(idleSmd, worldRoot + "__weapon") ?? BoneInView(idleSmd, worldRoot);
+        if (gun is not { } gunPose) return null;
+        if (TryGetValveBipedHandInWrist() is not { } handInWrist) return null;
+        var hand = Mul(wrist, handInWrist);
+        var handToGun = Mul(Inverse(hand), gunPose);
+        return SolveCwSightFromPoses((Vector3.Zero, Quaternion.Identity), handToGun);
+    }
+
+    private static (Vector3 P, Quaternion Q)? TryGetValveBipedHandInWrist()
+    {
+        foreach (var line in ValveBipedBones().Definitions.Split('\n'))
+        {
+            var trimmed = line.Trim();
+            if (!trimmed.StartsWith("$definebone \"ValveBiped.Bip01_R_Hand\" \"j_wrist_ri\"", StringComparison.Ordinal)) continue;
+            var after = trimmed["$definebone \"ValveBiped.Bip01_R_Hand\" \"j_wrist_ri\"".Length..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (after.Length < 6) return null;
+            float Parse(int idx) => float.Parse(after[idx], CultureInfo.InvariantCulture);
+            const float Deg2Rad = MathF.PI / 180f;
+            var p = new Vector3(Parse(0), Parse(1), Parse(2));
+            var pitchY = Parse(3) * Deg2Rad;
+            var yawZ = Parse(4) * Deg2Rad;
+            var rollX = Parse(5) * Deg2Rad;
+            var q = Quaternion.Normalize(
+                Quaternion.CreateFromAxisAngle(Vector3.UnitZ, yawZ)
+                * Quaternion.CreateFromAxisAngle(Vector3.UnitY, pitchY)
+                * Quaternion.CreateFromAxisAngle(Vector3.UnitX, rollX));
+            return (p, q);
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Writes anims/w_idle.smd for CW 2.5 worldmodels: keeps the weapon root at rest on ValveBiped.Bip01_R_Hand while applying
+    /// idle.smd's frame-0 local transforms to child bones (such as CoD spline sling straps whose bind pose is an unposed strip).
+    /// </summary>
+    private static void WriteWorldIdleSmd(string idleSmd, Skeleton worldSkeleton, string outSmd)
+    {
+        var idleNames = new Dictionary<int, string>();
+        var idleIndexByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var idleParents = new Dictionary<int, int>();
+        var idleFrame0 = new Dictionary<int, float[]>();
+        if (File.Exists(idleSmd))
+        {
+            string? mode = null;
+            var inFrame0 = false;
+            foreach (var line in File.ReadLines(idleSmd))
+            {
+                var trimmed = line.Trim();
+                if (trimmed is "nodes" or "skeleton") { mode = trimmed; continue; }
+                if (trimmed == "end") { if (mode == "skeleton") break; mode = null; continue; }
+                if (mode == "nodes")
+                {
+                    var quoted = line.Split('"');
+                    if (quoted.Length < 3) continue;
+                    var idx = int.Parse(quoted[0].Trim(), CultureInfo.InvariantCulture);
+                    idleNames[idx] = quoted[1];
+                    idleIndexByName[quoted[1]] = idx;
+                    idleParents[idx] = int.Parse(quoted[2].Trim(), CultureInfo.InvariantCulture);
+                }
+                else if (mode == "skeleton")
+                {
+                    var parts = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length == 0) continue;
+                    if (parts[0] == "time")
+                    {
+                        if (inFrame0) break;
+                        inFrame0 = parts.Length > 1 && parts[1] == "0";
+                        continue;
+                    }
+                    if (inFrame0 && parts.Length >= 7 && int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var bIdx))
+                        idleFrame0[bIdx] = parts[1..7].Select(v => float.Parse(v, CultureInfo.InvariantCulture)).ToArray();
+                }
+            }
+        }
+
+        var boneIndex = new Dictionary<SkeletonBone, int>();
+        for (var i = 0; i < worldSkeleton.Bones.Count; i++) boneIndex[worldSkeleton.Bones[i]] = i + 1;
+
+        var sb = new StringBuilder();
+        sb.AppendLine("version 1\nnodes");
+        sb.AppendLine($"0 \"{HandBone}\" -1");
+        for (var i = 0; i < worldSkeleton.Bones.Count; i++)
+        {
+            var bone = worldSkeleton.Bones[i];
+            var parentIdx = bone.Parent is { } p && boneIndex.TryGetValue(p, out var pIdx) ? pIdx : 0;
+            sb.AppendLine($"{i + 1} \"{bone.Name}\" {parentIdx}");
+        }
+        sb.AppendLine("end\nskeleton\ntime 0");
+        sb.AppendLine("0 0 0 0 0 0 0");
+        var spareMag = SpareMagazineBones(worldSkeleton);
+        for (var i = 0; i < worldSkeleton.Bones.Count; i++)
+        {
+            var bone = worldSkeleton.Bones[i];
+            float[]? posed = null;
+            if (bone.Parent is { } parent && !spareMag.Contains(bone.Name!))
+            {
+                int matchIdx = -1;
+                if (idleIndexByName.TryGetValue(bone.Name + "__weapon", out var wIdx)) matchIdx = wIdx;
+                else if (idleIndexByName.TryGetValue(bone.Name!, out var nIdx)
+                    && idleParents.TryGetValue(nIdx, out var pNode) && pNode >= 0
+                    && idleNames.TryGetValue(pNode, out var pName)
+                    && (string.Equals(pName, parent.Name, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(pName, parent.Name + "__weapon", StringComparison.OrdinalIgnoreCase)))
+                {
+                    matchIdx = nIdx;
+                }
+                if (matchIdx >= 0) idleFrame0.TryGetValue(matchIdx, out posed);
+            }
+            if (posed is not null)
+            {
+                sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
+                    $"{i + 1} {Number(posed[0])} {Number(posed[1])} {Number(posed[2])} {Number(posed[3])} {Number(posed[4])} {Number(posed[5])}"));
+            }
+            else
+            {
+                var p = bone.BaseLocalTranslation * Inches;
+                var e = SmdAnimationExporter.ToEulerXyz(bone.BaseLocalRotation);
+                sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
+                    $"{i + 1} {Number(p.X)} {Number(p.Y)} {Number(p.Z)} {Number(e.X)} {Number(e.Y)} {Number(e.Z)}"));
+            }
+        }
+        sb.AppendLine("end");
+        File.WriteAllText(outSmd, sb.ToString());
+    }
+
+    private static string? FindOpticAdsSmd(string animsDir, string className, string mount)
+    {
+        var low = (className + "_" + mount).ToLowerInvariant();
+        string? suffix = low.Contains("acog") ? "acog"
+            : low.Contains("elo") ? "elo"
+            : low.Contains("hybrid") ? "hybrid"
+            : low.Contains("thermal") || low.Contains("therm") ? "thermal"
+            : low.Contains("phase") ? "phase"
+            : low.Contains("reflex") ? "reflex"
+            : null;
+        if (suffix is null) return null;
+        var candidate = Path.Combine(animsDir, $"ads_up_{suffix}.smd");
+        return File.Exists(candidate) ? candidate : null;
+    }
+
+    private static Vector3? SmdBoundsCenter(string smd)
+    {
+        if (!File.Exists(smd)) return null;
+        var inTriangles = false;
+        Vector3 min = new(float.MaxValue), max = new(float.MinValue);
+        var count = 0;
+        foreach (var line in File.ReadLines(smd))
+        {
+            var trimmed = line.Trim();
+            if (trimmed == "triangles") { inTriangles = true; continue; }
+            if (trimmed == "end") { if (inTriangles) break; continue; }
+            if (!inTriangles) continue;
+            var parts = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 4 || !int.TryParse(parts[0], out _)) continue;
+            if (float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var x)
+                && float.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var y)
+                && float.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out var z))
+            {
+                var p = new Vector3(x, y, z);
+                min = Vector3.Min(min, p);
+                max = Vector3.Max(max, p);
+                count++;
+            }
+        }
+        return count == 0 ? null : (min + max) * 0.5f;
+    }
+
+    /// <summary>ARC9 IronSights reproducing CoD's ADS pose: the rigid move of tag_sight_on (in tag_view space) from the hip idle to
     /// the last frame of ads_up. ARC9 adds Pos along (right, forward, up) and then rotates about the fixed up/right/forward
     /// axes by Ang (p, y, r), i.e. Q = Rfwd(r) * Rright(y) * Rup(p); in view space (x fwd, y left, z up) that is Rx(r) Ry(-y) Rz(p).
     /// </summary>
     private static (Vector3 Pos, Vector3 Ang)? SolveSight(string idleSmd, string adsSmd)
     {
-        if (SightPose(idleSmd) is not { } hip || SightPose(adsSmd) is not { } ads) return null;
+        if (BoneInView(idleSmd, "tag_sight_on") is not { } hip || BoneInView(adsSmd, "tag_sight_on") is not { } ads) return null;
         var (t, q) = Mul(ads, Inverse(hip));
         Vector3 Column(Vector3 axis) => Vector3.Transform(axis, q);
         var (x, y, z) = (Column(Vector3.UnitX), Column(Vector3.UnitY), Column(Vector3.UnitZ));
@@ -830,8 +1278,8 @@ public static partial class QcProjectGenerator
         return (new Vector3(-t.Y, t.X, t.Z), new Vector3(yawAboutUp, pitchAboutRight, rollAboutForward) * Degrees);
     }
 
-    /// <summary>tag_sight_on in tag_view space at the SMD's last frame.</summary>
-    private static (Vector3 P, Quaternion Q)? SightPose(string smd)
+    /// <summary>Named bone in tag_view space at the SMD's last frame.</summary>
+    private static (Vector3 P, Quaternion Q)? BoneInView(string smd, string boneName)
     {
         var names = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var parents = new Dictionary<int, int>();
@@ -854,7 +1302,7 @@ public static partial class QcProjectGenerator
             else if (mode == "skeleton" && parts[0] != "time")
                 pose[int.Parse(parts[0], CultureInfo.InvariantCulture)] = parts[1..7].Select(value => float.Parse(value, CultureInfo.InvariantCulture)).ToArray();
         }
-        if (!names.TryGetValue("tag_view", out var view) || !names.TryGetValue("tag_sight_on", out var sight)) return null;
+        if (!names.TryGetValue("tag_view", out var view) || !names.TryGetValue(boneName, out var target)) return null;
         var cache = new Dictionary<int, (Vector3 P, Quaternion Q)>();
         (Vector3 P, Quaternion Q) World(int bone)
         {
@@ -865,7 +1313,7 @@ public static partial class QcProjectGenerator
                 * Quaternion.CreateFromAxisAngle(Vector3.UnitY, v[4]) * Quaternion.CreateFromAxisAngle(Vector3.UnitX, v[3]));
             return cache[bone] = parents[bone] < 0 ? local : Mul(World(parents[bone]), local);
         }
-        return Mul(Inverse(World(view)), World(sight));
+        return Mul(Inverse(World(view)), World(target));
     }
 
     /// <summary>Writes <paramref name="qc"/> with every $include replaced by the file's text (recursively, paths relative to the project).</summary>
@@ -996,7 +1444,7 @@ public static partial class QcProjectGenerator
     private static Quaternion ToQuaternion(Vector4 value) => new(value.X, value.Y, value.Z, value.W);
 
     private static int Bake(SkeletonMergePlan plan, string file, string output, IReadOnlyList<AnimationLayerSpec>? layers = null, string? basePose = null,
-        string leftHandPose = "", bool leftIk = true)
+        string leftHandPose = "", bool leftIk = true, string leftIkTarget = "", bool smoothIkTransitions = false)
     {
         // Camera-only clips (ads_up/down, idle_empty: just tag_ads) leave the arms in bind pose;
         // play them as a Normal layer over idle and keep only the clip's own length.
@@ -1009,7 +1457,8 @@ public static partial class QcProjectGenerator
         }
         var job = new AnimationExportJob(file, Path.GetFileNameWithoutExtension(output), Path.GetDirectoryName(output)!, Fps, EnableLeftHandIk: leftIk, LeftHandPoseFile: leftHandPose, Layers: layers);
         var baked = AnimationConverter.Bake(plan, AnimationExportEngine.ToCompatibilityAnimation(job),
-            AnimationExportEngine.ToIkSettings(LeftIk, ""), AnimationExportEngine.ToIkSettings(RightIk, ""), false, false);
+            AnimationExportEngine.ToIkSettings(LeftIk, leftIkTarget), AnimationExportEngine.ToIkSettings(RightIk, ""), false, false,
+            smoothIkTransitions: smoothIkTransitions);
         if (trim is { } frames)
             foreach (var target in baked.Targets)
             {
@@ -1019,6 +1468,58 @@ public static partial class QcProjectGenerator
             }
         SmdAnimationExporter.Save(output, baked, Inches);
         return Math.Max(1, (int)baked.GetAnimationFrameCount());
+    }
+
+    /// <summary>
+    /// CoD reload/raise clips often author ik_in_start_left_hand -> ik_in_end_left_hand across only 2–4 frames (66–133 ms)
+    /// while leaving 15–20 frames of post-reload weapon settle, which snaps the left wrist onto the handguard or vertical
+    /// foregrip abruptly. Widens tight return windows into the available settle tail so smoothstep IK blends naturally.
+    /// </summary>
+    private static string SmoothLeftHandReturnCast(string file, string staging, bool isForegrip)
+    {
+        var cast = CastReader.Load(file);
+        var animation = cast.RootNodes.SelectMany(DescendantsAndSelf).OfType<AnimationNode>().FirstOrDefault();
+        if (animation is null) return file;
+        var tracks = animation.NotificationTracks.ToArray();
+        var ikInStartTrack = tracks.FirstOrDefault(t => string.Equals(t.Name?.Trim(), "ik_in_start_left_hand", StringComparison.Ordinal));
+        var ikInEndTrack = tracks.FirstOrDefault(t => string.Equals(t.Name?.Trim(), "ik_in_end_left_hand", StringComparison.Ordinal));
+        if (ikInStartTrack is null || ikInEndTrack is null) return file;
+
+        var startKeys = Frames(ikInStartTrack.KeyFrameBuffer).ToArray();
+        var endKeys = Frames(ikInEndTrack.KeyFrameBuffer).ToArray();
+        if (startKeys.Length != 1 || endKeys.Length != 1 || endKeys[0] < startKeys[0]) return file;
+
+        var ikStart = startKeys[0];
+        var ikEnd = endKeys[0];
+        var fps = animation.Framerate > 0 ? animation.Framerate : 30f;
+        var curveMax = animation.Children.OfType<CurveNode>()
+            .SelectMany(c => Frames(c.KeyFrameBuffer))
+            .DefaultIfEmpty(0f).Max();
+        var noteMax = tracks.SelectMany(t => Frames(t.KeyFrameBuffer)).DefaultIfEmpty(0f).Max();
+        var lastFrame = MathF.Max(curveMax, noteMax);
+
+        var minWindow = MathF.Round((isForegrip ? 0.42f : 0.33f) * fps);
+        var maxEnd = lastFrame - MathF.Max(2f, MathF.Round(0.08f * fps));
+        var targetEnd = MathF.Min(maxEnd, ikStart + minWindow);
+        if (targetEnd <= ikEnd + 0.5f) return file;
+
+        static void SetSingleFrame(NotificationTrackNode track, float frame)
+        {
+            var u = (uint)Math.Max(0, (int)MathF.Round(frame));
+            track.Properties["kb"] = new CastArrayProperty<uint>([u]);
+        }
+
+        SetSingleFrame(ikInEndTrack, targetEnd);
+        var fingerEndTrack = tracks.FirstOrDefault(t => string.Equals(t.Name?.Trim(), "fingers_in_end_left_hand", StringComparison.Ordinal));
+        if (fingerEndTrack is not null && Frames(fingerEndTrack.KeyFrameBuffer).ToArray() is { Length: 1 } fEnd && fEnd[0] < targetEnd + 1f)
+            SetSingleFrame(fingerEndTrack, MathF.Min(lastFrame - 1f, targetEnd + 1f));
+        var fingerStartTrack = tracks.FirstOrDefault(t => string.Equals(t.Name?.Trim(), "fingers_in_start_left_hand", StringComparison.Ordinal));
+        if (fingerStartTrack is not null && Frames(fingerStartTrack.KeyFrameBuffer).ToArray() is { Length: 1 } fStart && fStart[0] < targetEnd)
+            SetSingleFrame(fingerStartTrack, MathF.Max(fStart[0], ikStart + (targetEnd - ikStart) * 0.25f));
+
+        var staged = Path.Combine(staging, $"{Path.GetFileNameWithoutExtension(file)}_smooth_{(isForegrip ? "fg" : "std")}.cast");
+        CastWriter.Save(staged, cast);
+        return staged;
     }
 
     private static (Vector3 P, Quaternion Q) Mul((Vector3 P, Quaternion Q) a, (Vector3 P, Quaternion Q) b) =>
@@ -1041,6 +1542,7 @@ public static partial class QcProjectGenerator
         var (world, wrist, bones) = PoseFrame(plan, idle, pose, staging);
         var target = bones[LeftIk.TargetBone];
         if (grip is not null) wrist = Mul(world(bones[grip.Mount]), GripWrist(grip.Target, ForegripOffset(pose)));
+        else if (bones.TryGetValue("tag_ik_loc_le_foregrip", out var weaponFg)) wrist = GripWrist(world(weaponFg), ForegripOffset(pose));
         var (position, rotation) = Mul(Inverse(world(target.Parent)), wrist);
 
         var cast = CastReader.Load(idle);
@@ -1332,7 +1834,18 @@ public static partial class QcProjectGenerator
         bool splitSights)
     {
         var standalone = weapon with { ParentBoneTag = "" };
-        int Export(string name, ModelPartSpec part, ModelPartSpec[] context, Func<IReadOnlySet<string>, bool>? filter = null)
+        // Resolve full descendant subtrees of tag_sight_on / tag_sight_off / tag_rail on the weapon skeleton so
+        // child sight bones (tag_scope_offset, j_sight_swivel, j_rear_sights, j_backironsight*, tag_glass_hip/ads,
+        // tag_rail, j_rail_rot) are cleanly split per-triangle out of the receiver even when sharing a Cast MeshNode.
+        var weaponPlan = Plan([hands, weapon]);
+        var sightOnBones = SubtreeBones(weaponPlan.Skeleton, IronSightOnBones);
+        var sightOffBones = SubtreeBones(weaponPlan.Skeleton, IronSightOffBones);
+        var allSightBones = new HashSet<string>(sightOnBones, StringComparer.OrdinalIgnoreCase);
+        allSightBones.UnionWith(sightOffBones);
+
+        int Export(string name, ModelPartSpec part, ModelPartSpec[] context, Func<IReadOnlySet<string>, bool>? filter = null,
+            Func<IReadOnlySet<string>, string, bool>? materialFilter = null,
+            IReadOnlySet<string>? excludeTris = null, IReadOnlySet<string>? includeTris = null)
         {
             var parts = context.Append(part).ToArray();
             var plan = Plan(parts);
@@ -1340,19 +1853,36 @@ public static partial class QcProjectGenerator
             MayaCastPackage.SaveModel(merged, plan, AnimationConverter.TranslatorFactory);
             var skip = context.Sum(item => MeshCount(item.FilePath));
             var smd = Path.Combine(output, "meshes", name + ".smd");
-            // MW Base worldmodels get the official hand-rooted skeleton (see HandRig), so CAST weight indices are remapped by name.
-            var rig = splitSights && name.StartsWith("w_", StringComparison.Ordinal) ? HandRig(plan.Skeleton.Bones) : null;
-            var written = SmdModelExporter.Save(smd, merged, rig ?? plan.Skeleton, Inches, skip, MeshCount(part.FilePath), filter,
+            var isWorld = name.StartsWith("w_", StringComparison.Ordinal);
+            var rig = splitSights && isWorld ? HandRig(plan.Skeleton.Bones) : null;
+            // Worldmodels never play first-person reload sequences, so exclude the offhand reload magazine (j_mag2 and its rounds),
+            // including when j_mag1 and j_mag2 triangles share a single Cast MeshNode.
+            var spareMag = isWorld ? SpareMagazineBones(rig ?? plan.Skeleton) : null;
+            HashSet<string>? combinedExclude = null;
+            if (spareMag is { Count: > 0 } || excludeTris is { Count: > 0 })
+            {
+                combinedExclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (spareMag is not null) combinedExclude.UnionWith(spareMag);
+                if (excludeTris is not null) combinedExclude.UnionWith(excludeTris);
+            }
+            var effectiveFilter = filter;
+            if (spareMag is { Count: > 0 })
+            {
+                var baseFilter = filter;
+                effectiveFilter = bones => (baseFilter is null || baseFilter(bones)) && !(bones.Count > 0 && bones.All(spareMag.Contains));
+            }
+            var written = SmdModelExporter.Save(smd, merged, rig ?? plan.Skeleton, Inches, skip, MeshCount(part.FilePath), effectiveFilter,
                 rig?.Bones.Select((bone, index) => (bone.Name!, index)).ToDictionary(StringComparer.OrdinalIgnoreCase) is { } index
-                    ? plan.Skeleton.Bones.Select(bone => index[bone.Name!]).ToArray() : null);
-            if (written == 0 && filter is not null) File.Delete(smd);
+                    ? plan.Skeleton.Bones.Select(bone => index[bone.Name!]).ToArray() : null,
+                meshMaterialFilter: materialFilter, excludeTriangleBones: combinedExclude, includeTriangleBones: includeTris);
+            if (written == 0 && (effectiveFilter is not null || materialFilter is not null || combinedExclude is { Count: > 0 } || includeTris is { Count: > 0 })) File.Delete(smd);
             return written;
         }
 
-        // Iron sights and the laser rail cover go to their own bodygroups ("tag_sight", "laser") for optics/lasers to toggle.
-        Func<IReadOnlySet<string>, bool> body = bones => !IsIronSight(bones) && !IsLaserRail(bones);
-        Export(receiver, weapon, [hands], body);
-        Export("w_" + receiver, standalone, [], body);
+        // Iron sights, optic rails, laser rail covers, test charms (tag_cosmetic), and sling straps go to their own bodygroups or are excluded.
+        Func<IReadOnlySet<string>, bool> body = bones => !(bones.Count > 0 && bones.All(allSightBones.Contains)) && !IsLaserRail(bones) && !IsCosmeticTestCharm(bones) && !IsSlingStrap(bones);
+        Export(receiver, weapon, [hands], body, excludeTris: allSightBones);
+        Export("w_" + receiver, standalone, [], body, excludeTris: allSightBones);
         // MW Base: a blank lets a blueprint receiver (att_receiver, WriteBlueprints) hide the stock one.
         var view = new StringBuilder($"$bodygroup \"receiver\"\n{{\n\tstudio \"meshes/{receiver}.smd\"\n{(splitSights ? "\tblank\n" : "")}}}\n");
         var world = new StringBuilder($"$bodygroup \"receiver\"\n{{\n\tstudio \"meshes/w_{receiver}.smd\"\n}}\n");
@@ -1382,17 +1912,68 @@ public static partial class QcProjectGenerator
             world.AppendLine("\tblank\n}");
         }
         // After the part groups: ARC9 elements address bodygroups by index (receiver 0, parts 1..).
-        if (Export(receiver + "_sight", weapon, [hands], IsIronSight) > 0)
+        // IW7 guns bundle PEQ laser/cords and rail covers onto tag_sight_on/off; split them into independent bodygroups.
+        var hasBundled = HasBundledSightAccessories(weapon.FilePath, allSightBones);
+        static bool IsPureSightMat(string mat) =>
+            mat.Contains("sight", StringComparison.OrdinalIgnoreCase)
+            || mat.Contains("scope", StringComparison.OrdinalIgnoreCase)
+            || mat.Contains("glass", StringComparison.OrdinalIgnoreCase)
+            || mat.Contains("stencil", StringComparison.OrdinalIgnoreCase)
+            || mat.Contains("iron", StringComparison.OrdinalIgnoreCase)
+            || mat.Contains("ammo", StringComparison.OrdinalIgnoreCase);
+        static bool IsAccessoryMat(string mat) =>
+            mat.Contains("accessories", StringComparison.OrdinalIgnoreCase);
+
+        if (hasBundled)
         {
-            Export("w_" + receiver + "_sight", standalone, [], IsIronSight);
-            view.AppendLine(IronSightBodygroup($"meshes/{receiver}_sight.smd"));
-            world.AppendLine(IronSightBodygroup($"meshes/w_{receiver}_sight.smd"));
+            var hasOn = Export(receiver + "_sight", weapon, [hands], null, (_, m) => IsPureSightMat(m), includeTris: sightOnBones) > 0;
+            var hasOff = Export(receiver + "_sight_off", weapon, [hands], null, (_, m) => IsPureSightMat(m), includeTris: sightOffBones) > 0;
+            if (hasOn || hasOff)
+            {
+                var hasWorldOn = hasOn && Export("w_" + receiver + "_sight", standalone, [], null, (_, m) => IsPureSightMat(m), includeTris: sightOnBones) > 0;
+                var hasWorldOff = hasOff && Export("w_" + receiver + "_sight_off", standalone, [], null, (_, m) => IsPureSightMat(m), includeTris: sightOffBones) > 0;
+                view.AppendLine(IronSightBodygroup(hasOn ? $"meshes/{receiver}_sight.smd" : null, hasOff ? $"meshes/{receiver}_sight_off.smd" : null));
+                world.AppendLine(IronSightBodygroup(hasWorldOn ? $"meshes/w_{receiver}_sight.smd" : null, hasWorldOff ? $"meshes/w_{receiver}_sight_off.smd" : null));
+            }
+            if (Export(receiver + "_handguard", weapon, [hands], null, (_, m) => !IsPureSightMat(m) && !IsAccessoryMat(m), includeTris: sightOnBones) > 0)
+            {
+                Export("w_" + receiver + "_handguard", standalone, [], null, (_, m) => !IsPureSightMat(m) && !IsAccessoryMat(m), includeTris: sightOnBones);
+                view.AppendLine(HandguardBodygroup($"meshes/{receiver}_handguard.smd"));
+                world.AppendLine(HandguardBodygroup($"meshes/w_{receiver}_handguard.smd"));
+            }
+            var hasTop = Export(receiver + "_laser_top", weapon, [hands], null, (_, m) => IsAccessoryMat(m), includeTris: sightOnBones) > 0;
+            var hasSide = Export(receiver + "_laser_side", weapon, [hands], null, (_, m) => IsAccessoryMat(m), includeTris: sightOffBones) > 0;
+            if (hasTop || hasSide)
+            {
+                if (hasTop) Export("w_" + receiver + "_laser_top", standalone, [], null, (_, m) => IsAccessoryMat(m), includeTris: sightOnBones);
+                if (hasSide) Export("w_" + receiver + "_laser_side", standalone, [], null, (_, m) => IsAccessoryMat(m), includeTris: sightOffBones);
+                view.AppendLine(RailLaserBodygroup(hasTop ? $"meshes/{receiver}_laser_top.smd" : null, hasSide ? $"meshes/{receiver}_laser_side.smd" : null));
+                world.AppendLine(RailLaserBodygroup(hasTop ? $"meshes/w_{receiver}_laser_top.smd" : null, hasSide ? $"meshes/w_{receiver}_laser_side.smd" : null));
+            }
+        }
+        else
+        {
+            var hasOn = Export(receiver + "_sight", weapon, [hands], includeTris: sightOnBones) > 0;
+            var hasOff = Export(receiver + "_sight_off", weapon, [hands], includeTris: sightOffBones) > 0;
+            if (hasOn || hasOff)
+            {
+                var hasWorldOn = hasOn && Export("w_" + receiver + "_sight", standalone, [], includeTris: sightOnBones) > 0;
+                var hasWorldOff = hasOff && Export("w_" + receiver + "_sight_off", standalone, [], includeTris: sightOffBones) > 0;
+                view.AppendLine(IronSightBodygroup(hasOn ? $"meshes/{receiver}_sight.smd" : null, hasOff ? $"meshes/{receiver}_sight_off.smd" : null));
+                world.AppendLine(IronSightBodygroup(hasWorldOn ? $"meshes/w_{receiver}_sight.smd" : null, hasWorldOff ? $"meshes/w_{receiver}_sight_off.smd" : null));
+            }
         }
         if (Export(receiver + "_laser", weapon, [hands], IsLaserRail) > 0)
         {
             Export("w_" + receiver + "_laser", standalone, [], IsLaserRail);
             view.AppendLine(LaserRailBodygroup($"meshes/{receiver}_laser.smd"));
             world.AppendLine(LaserRailBodygroup($"meshes/w_{receiver}_laser.smd"));
+        }
+        if (Export(receiver + "_strap", weapon, [hands], IsSlingStrap) > 0)
+        {
+            Export("w_" + receiver + "_strap", standalone, [], IsSlingStrap);
+            view.AppendLine(SlingStrapBodygroup($"meshes/{receiver}_strap.smd"));
+            world.AppendLine(SlingStrapBodygroup($"meshes/w_{receiver}_strap.smd"));
         }
         var worldPlan = Plan(new[] { standalone }.Concat(groups.Select(group => group[0].Part)));
         return (view.ToString(), world.ToString(), worldPlan);
@@ -1446,8 +2027,8 @@ public static partial class QcProjectGenerator
     private static readonly (Vector3 P, Quaternion Q) SlingInHand = (new Vector3(-0.541016f, 4.59375f, -0.418457f) / Inches,
         Quaternion.CreateFromAxisAngle(Vector3.UnitZ, -MathF.PI / 2) * Quaternion.CreateFromAxisAngle(Vector3.UnitY, -MathF.PI / 2));
 
-    private static string DefineBones(IEnumerable<SkeletonBone> bones, string? rootParent) =>
-        "// CAST bind pose in inches; rotation is QAngle pitch yaw roll\n" + DefineBoneLines(bones, rootParent);
+    private static string DefineBones(IEnumerable<SkeletonBone> bones, string? rootParent, Vector3 rootOffset = default) =>
+        "// CAST bind pose in inches; rotation is QAngle pitch yaw roll\n" + DefineBoneLines(bones, rootParent, rootOffset);
 
     /// <summary>studiomdl's MAXSTUDIOBONES: compiling more fails with "Too many bones used in model".</summary>
     private const int MaxStudioBones = 256;
@@ -1456,10 +2037,35 @@ public static partial class QcProjectGenerator
     // without $bonemerge Source never sets them up and a bonemerged sight reads an unset matrix.
     private static readonly string[] SightMounts = ["tag_reflex", "tag_holo", "tag_hybrid", "tag_acog_2", "tag_thermal", "tag_scope"];
 
-    // CoD iron sights: meshes weighted only to the sight tags (receiver rear sight on tag_sight_on, barrel front on tag_sight_on2).
-    private static readonly HashSet<string> IronSightBones = new(["tag_sight_on", "tag_sight_off", "tag_sight_on2", "tag_sight_off2"], StringComparer.OrdinalIgnoreCase);
+    // CoD iron sights: meshes weighted to upright sight tags (submodel 0) or folded backup sight / optic rail tags (submodel 1).
+    private static readonly HashSet<string> IronSightOnBones = new(["tag_sight_on", "tag_sight_on2", "j_cord_01", "tag_ammo_display"], StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> IronSightOffBones = new(["tag_sight_off", "tag_sight_off2", "j_cord_01_off", "tag_rail", "j_rail_rot"], StringComparer.OrdinalIgnoreCase);
 
-    private static bool IsIronSight(IReadOnlySet<string> weightedBones) => weightedBones.Count > 0 && weightedBones.All(IronSightBones.Contains);
+    private static HashSet<string> SubtreeBones(Skeleton skeleton, IReadOnlySet<string> roots)
+    {
+        var set = new HashSet<string>(roots, StringComparer.OrdinalIgnoreCase);
+        foreach (var bone in skeleton.Bones)
+        {
+            for (var cur = bone; cur is not null; cur = cur.Parent)
+            {
+                if (cur.Name is { } n && roots.Contains(n))
+                {
+                    if (bone.Name is { } bn) set.Add(bn);
+                    break;
+                }
+            }
+        }
+        return set;
+    }
+
+    private static bool IsIronSightOn(IReadOnlySet<string> weightedBones) =>
+        weightedBones.Count > 0 && weightedBones.All(IronSightOnBones.Contains);
+
+    private static bool IsIronSightOff(IReadOnlySet<string> weightedBones) =>
+        weightedBones.Count > 0 && weightedBones.All(IronSightOffBones.Contains);
+
+    private static bool IsIronSight(IReadOnlySet<string> weightedBones) =>
+        weightedBones.Count > 0 && weightedBones.All(bone => IronSightOnBones.Contains(bone) || IronSightOffBones.Contains(bone));
 
     // CoD laser rail cover: a receiver mesh weighted only to tag_laser_show, drawn when CoD fits a laser.
     private static bool IsLaserRail(IReadOnlySet<string> weightedBones) =>
@@ -1470,6 +2076,137 @@ public static partial class QcProjectGenerator
     /// "laser" group (its attachments use AttachmentBodygroups because the rail lives on the barrel model there).
     /// </summary>
     private static string LaserRailBodygroup(string mesh) => $"$bodygroup \"laser\"\n{{\n\tblank\n\tstudio \"{mesh}\"\n}}\n";
+
+    // IW7 dev test charm suction cup weighted solely to tag_cosmetic.
+    private static bool IsCosmeticTestCharm(IReadOnlySet<string> weightedBones) =>
+        weightedBones.Count > 0 && weightedBones.All(bone => bone.Equals("tag_cosmetic", StringComparison.OrdinalIgnoreCase));
+
+    // Hanging sling strap weighted to *_strap_* (plus sling loop / gun root joints).
+    private static bool IsSlingStrap(IReadOnlySet<string> weightedBones) =>
+        weightedBones.Any(bone => bone.Contains("_strap_", StringComparison.OrdinalIgnoreCase))
+        && weightedBones.All(bone => bone.Contains("_strap_", StringComparison.OrdinalIgnoreCase)
+            || bone.StartsWith("j_slingloop", StringComparison.OrdinalIgnoreCase)
+            || bone.Equals("j_gun", StringComparison.OrdinalIgnoreCase));
+
+    private static string SlingStrapBodygroup(string mesh) => $"$bodygroup \"strap\"\n{{\n\tblank\n\tstudio \"{mesh}\"\n}}\n";
+
+    private static string HandguardBodygroup(string mesh) => $"$bodygroup \"handguard\"\n{{\n\tstudio \"{mesh}\"\n\tblank\n}}\n";
+
+    private static string RailLaserBodygroup(string? topMesh, string? sideMesh)
+    {
+        var sb = new StringBuilder("$bodygroup \"rail_laser\"\n{\n\tblank\n");
+        if (topMesh is not null) sb.AppendLine($"\tstudio \"{topMesh}\"");
+        if (sideMesh is not null) sb.AppendLine($"\tstudio \"{sideMesh}\"");
+        sb.Append("}\n");
+        return sb.ToString();
+    }
+
+    private static bool HasBundledSightAccessories(string castPath, IReadOnlySet<string>? sightBones = null)
+    {
+        var model = CastReader.Load(castPath).RootNodes.SelectMany(DescendantsAndSelf).OfType<ModelNode>().SingleOrDefault();
+        if (model is null) return false;
+        var bones = (model.Skeleton?.Bones ?? []).Select(b => b.Name ?? "").ToArray();
+        foreach (var mesh in model.Meshes)
+        {
+            var mat = mesh.Material?.Name ?? "";
+            if (!mat.Contains("accessories", StringComparison.OrdinalIgnoreCase)) continue;
+            var indices = mesh.VertexWeightBoneBuffer switch
+            {
+                CastArrayProperty<byte> v => v.Values.Select(x => (int)x).ToArray(),
+                CastArrayProperty<ushort> v => v.Values.Select(x => (int)x).ToArray(),
+                CastArrayProperty<uint> v => v.Values.Select(x => checked((int)x)).ToArray(),
+                _ => [],
+            };
+            var weights = mesh.VertexWeightValueBuffer?.Values;
+            var weighted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i < indices.Length; i++)
+                if ((weights is null || (i < weights.Count && weights[i] > 0)) && (uint)indices[i] < (uint)bones.Length)
+                    weighted.Add(bones[indices[i]]);
+            if (sightBones is not null ? weighted.Any(sightBones.Contains) : IsIronSight(weighted)) return true;
+        }
+        return false;
+    }
+
+    private static Vector3 SkeletonBoneInRoot(Skeleton skeleton, string boneName)
+    {
+        var target = skeleton.Bones.FirstOrDefault(bone => string.Equals(bone.Name, boneName, StringComparison.OrdinalIgnoreCase));
+        if (target is null) return Vector3.Zero;
+        var world = new Dictionary<SkeletonBone, (Vector3 P, Quaternion Q)>();
+        (Vector3 P, Quaternion Q) Pose(SkeletonBone bone)
+        {
+            if (world.TryGetValue(bone, out var hit)) return hit;
+            var local = (bone.BaseLocalTranslation, bone.BaseLocalRotation);
+            return world[bone] = bone.Parent is { } parent ? Mul(Pose(parent), local) : local;
+        }
+        return Pose(target).P * Inches;
+    }
+
+    private static HashSet<string> SpareMagazineBones(Skeleton skeleton)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var bone in skeleton.Bones)
+        {
+            for (var cur = bone; cur is not null; cur = cur.Parent)
+            {
+                if (string.Equals(cur.Name, "j_mag2", StringComparison.OrdinalIgnoreCase))
+                {
+                    set.Add(bone.Name!);
+                    break;
+                }
+            }
+        }
+        return set;
+    }
+
+    private static string JiggleStrapBones(IReadOnlyList<SkeletonBone> bones)
+    {
+        // Only jiggle chained _strap_ child links (parent is also a _strap_ bone): unchained sibling spline control points
+        // (such as IW7's j_kbm4_strap_05..09 under tag_zerog_off) have a 43-inch vertical bind-pose strip that $jigglebone
+        // would restore over CoD's curved idle animation.
+        var sb = new StringBuilder();
+        var chained = bones
+            .Where(b => b.Name is { } n && n.Contains("_strap_", StringComparison.OrdinalIgnoreCase)
+                && b.Parent?.Name is { } pn && pn.Contains("_strap_", StringComparison.OrdinalIgnoreCase))
+            .Select(b => b.Name!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Order(StringComparer.Ordinal);
+        foreach (var bone in chained)
+        {
+            sb.AppendLine($"$jigglebone \"{bone}\"")
+              .AppendLine("{")
+              .AppendLine("\tis_flexible")
+              .AppendLine("\t{")
+              .AppendLine("\t\tlength 6")
+              .AppendLine("\t\ttip_mass 0")
+              .AppendLine("\t\tpitch_stiffness 120")
+              .AppendLine("\t\tpitch_damping 8")
+              .AppendLine("\t\tyaw_stiffness 120")
+              .AppendLine("\t\tyaw_damping 8")
+              .AppendLine("\t\tangle_constraint 25")
+              .AppendLine("\t}")
+              .AppendLine("}");
+        }
+        return sb.ToString();
+    }
+
+    private static int? BodygroupIndex(string meshesQc, string groupName)
+    {
+        var index = 0;
+        foreach (var line in meshesQc.Split('\n'))
+        {
+            var trimmed = line.Trim();
+            if (!trimmed.StartsWith("$bodygroup \"", StringComparison.Ordinal)) continue;
+            var end = trimmed.IndexOf('"', "$bodygroup \"".Length);
+            if (end > 0)
+            {
+                var name = trimmed["$bodygroup \"".Length..end];
+                if (string.Equals(name, groupName, StringComparison.OrdinalIgnoreCase))
+                    return index;
+            }
+            index++;
+        }
+        return null;
+    }
 
     /// <summary>
     /// Copy of the skeleton with a side-mounted tag_laser_attach rolled so its +Z points away from the gun. MW Base's box
@@ -1521,7 +2258,8 @@ public static partial class QcProjectGenerator
     /// akilo47/anovember94 meshes.qc: MW Base sights set Bodygroups / AttachmentBodygroups ["tag_sight"] = 1 (2 for hybrids)
     /// on the viewmodel and every attachment model, so both indices are blank and the iron sight disappears under an optic.
     /// </summary>
-    private static string IronSightBodygroup(string mesh) => $"$bodygroup \"tag_sight\"\n{{\n\tstudio \"{mesh}\"\n\tblank\n\tblank\n}}\n";
+    private static string IronSightBodygroup(string? onMesh, string? offMesh = null) =>
+        $"$bodygroup \"tag_sight\"\n{{\n\t{(onMesh is not null ? $"studio \"{onMesh}\"" : "blank")}\n\t{(offMesh is not null ? $"studio \"{offMesh}\"" : "blank")}\n\tblank\n}}\n";
 
     /// <summary>
     /// MW Base layout: an attachment's own sockets (bar_hvylong tag_flash, tag_silencer, tag_tip...) must not exist on the
@@ -1561,14 +2299,14 @@ public static partial class QcProjectGenerator
     }
 
     /// <summary>$definebone lines only, for a subset of a skeleton (bones keep their parents' names).</summary>
-    private static string DefineBoneLines(IEnumerable<SkeletonBone> bones, string? rootParent)
+    private static string DefineBoneLines(IEnumerable<SkeletonBone> bones, string? rootParent, Vector3 rootOffset = default)
     {
         var text = new StringBuilder();
         if (rootParent is not null)
             text.AppendLine($"$definebone \"{rootParent}\" \"\" 0 0 0 0 0 0 0 0 0 0 0 0");
         foreach (var bone in bones)
         {
-            var p = bone.BaseLocalTranslation * Inches;
+            var p = bone.BaseLocalTranslation * Inches + (bone.Parent is null && rootParent is null ? rootOffset : Vector3.Zero);
             var e = SmdAnimationExporter.ToEulerXyz(bone.BaseLocalRotation) * (180 / MathF.PI);
             var parent = bone.Parent?.Name ?? rootParent ?? "";
             text.AppendLine(string.Create(CultureInfo.InvariantCulture,
@@ -1676,7 +2414,7 @@ public static partial class QcProjectGenerator
     [GeneratedRegex("_LOD\\d+$", RegexOptions.IgnoreCase)] private static partial Regex LodSuffix();
     [GeneratedRegex("_\\d+$")] private static partial Regex VariantSuffix();
     [GeneratedRegex("^[vwc]_")] private static partial Regex ViewWorldPrefix();
-    [GeneratedRegex("^(raise|drop|selectsemi|ads_up|ads_down)")] private static partial Regex StartAlias();
+    [GeneratedRegex("^(raise|pullout|drop|putaway|selectsemi|ads_up|ads_down|gl_raise|gl_drop|gl_ads_up|gl_ads_down)")] private static partial Regex StartAlias();
     [GeneratedRegex("^ik_(in|out)_start_(left|right)_hand$")] private static partial Regex IkHand();
     [GeneratedRegex("^viewmodel_(small|medium|large)$")] private static partial Regex Rattle();
     [GeneratedRegex("\\$definebone \"([^\"]+)\"")] private static partial Regex DefineBoneName();

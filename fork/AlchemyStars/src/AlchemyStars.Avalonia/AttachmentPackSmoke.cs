@@ -10,30 +10,40 @@ internal static class AttachmentPackSmoke
     {
         try
         {
-            if (args.Length < 3) throw new ArgumentException("usage: --att-pack-smoke <attachments> <reticles> <output> [--target mwbase|arc9]");
+            if (args.Length < 3) throw new ArgumentException("usage: --att-pack-smoke <attachments> <reticles> <output> [--target mwbase|arc9|cw25]");
             var target = (args.SkipWhile(arg => arg != "--target").Skip(1).FirstOrDefault() ?? "mwbase") switch
             {
                 "mwbase" => QcTarget.MwBase,
                 "arc9" => QcTarget.Arc9,
-                _ => throw new ArgumentException("--target must be mwbase or arc9")
+                "cw25" => QcTarget.Cw25,
+                _ => throw new ArgumentException("--target must be mwbase, arc9 or cw25")
             };
             Check();
             var output = Path.GetFullPath(args[2]);
             var casts = Directory.GetFiles(args[0], "*_LOD0.cast", SearchOption.AllDirectories)
                 .Where(QcProjectGenerator.IsAttachmentPackCast).ToArray();
             var result = QcProjectGenerator.GenerateAttachmentPack(new(casts, args[1], output, StatsFile: args.SkipWhile(arg => arg != "--stats").Skip(1).FirstOrDefault() ?? "",
-                IconDirectory: args.SkipWhile(arg => arg != "--icons").Skip(1).FirstOrDefault() ?? "", Target: target));
+                IconDirectory: args.SkipWhile(arg => arg != "--icons").Skip(1).FirstOrDefault() ?? "", Target: target,
+                SurfaceGgx: args.Contains("--surfaceggx")));
             foreach (var line in result.Log) Console.WriteLine(line);
             foreach (var qc in result.Qcs) Console.WriteLine("qc: " + qc);
             foreach (var lua in result.LuaFiles) Console.WriteLine("lua: " + lua);
 
             static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException("attachment pack: " + message); }
             Require(result.LuaFiles.Count > 0, "no Lua generated");
-            var selectedRoot = Path.Combine(output, "lua", target == QcTarget.MwBase ? "weapons" : "arc9") + Path.DirectorySeparatorChar;
+            var selectedRoot = Path.Combine(output, "lua", target switch
+            {
+                QcTarget.MwBase => "weapons",
+                QcTarget.Arc9 => "arc9",
+                _ => "cw",
+            }) + Path.DirectorySeparatorChar;
             Require(result.LuaFiles.All(lua => lua.StartsWith(selectedRoot, StringComparison.OrdinalIgnoreCase)), "wrong base in LuaFiles");
-            var other = Path.Combine(output, "lua", target == QcTarget.MwBase ? "arc9" : "weapons");
-            Require(!Directory.Exists(other) || !Directory.EnumerateFiles(other, "att_cod_*.lua", SearchOption.AllDirectories)
-                .Any(file => File.ReadAllText(file).StartsWith("-- mount: ", StringComparison.Ordinal)), "old generated Lua from other base remains");
+            foreach (var otherDir in new[] { "weapons", "arc9", "cw" }.Where(dir => !selectedRoot.Contains(Path.DirectorySeparatorChar + dir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
+            {
+                var other = Path.Combine(output, "lua", otherDir);
+                Require(!Directory.Exists(other) || !Directory.EnumerateFiles(other, "att_cod_*.lua", SearchOption.AllDirectories)
+                    .Any(file => File.ReadAllText(file).StartsWith("-- mount: ", StringComparison.Ordinal)), "old generated Lua from other base remains");
+            }
             string Category(string lua) => target == QcTarget.MwBase ? Path.GetFileName(Path.GetDirectoryName(lua)!)
                 : File.ReadLines(lua).First() switch
                 {
@@ -51,9 +61,12 @@ internal static class AttachmentPackSmoke
             foreach (var lua in sights)
                 Require(File.ReadAllText(Path.Combine(output, Class(lua) + ".qc")).Contains("$attachment \"reticle\"", StringComparison.Ordinal),
                     "sight QC without a reticle attachment: " + Class(lua));
-            // MW Base can only stencil an optic's lens away with its own hide model.
-            var optics = sights.Where(lua => File.ReadAllText(lua).Contains("ATTACHMENT.Optic", StringComparison.Ordinal)).ToArray();
-            foreach (var optic in optics) Require(File.Exists(Path.Combine(output, Class(optic) + "_hide.qc")), "optic without a hide QC: " + Class(optic));
+            // MW Base can only stencil an optic's lens away with its own hide model; CW 2.5 uses cw2/attachments/lens/rt instead.
+            var optics = sights.Where(lua => File.ReadAllText(lua).Contains(target == QcTarget.Cw25 ? "renderTelescopicsRT" : "ATTACHMENT.Optic", StringComparison.Ordinal)).ToArray();
+            if (target == QcTarget.MwBase)
+                foreach (var optic in optics) Require(File.Exists(Path.Combine(output, Class(optic) + "_hide.qc")), "optic without a hide QC: " + Class(optic));
+            else if (target == QcTarget.Cw25)
+                foreach (var optic in optics) Require(File.ReadAllText(Path.Combine(output, Class(optic) + ".qc")).Contains("$cdmaterials \"cw2/attachments/lens/\"", StringComparison.Ordinal), "CW 2.5 optic without lens cdmaterials: " + Class(optic));
             // With COD20 stats and saluki's reticle_preview beside the reticle folder, a sight gets its own CoD reticle.
             var reflex02 = sights.FirstOrDefault(lua => Class(lua) == "att_cod_jup_reflex02");
             if (target == QcTarget.MwBase && reflex02 is not null && result.Log.All(line => !line.Contains("jup_ui_reticle_reflex02: no preview", StringComparison.Ordinal))
@@ -80,5 +93,6 @@ internal static class AttachmentPackSmoke
         void Is(string actual, string expected) { if (actual != expected) throw new InvalidOperationException($"attachment pack class: '{actual}' != '{expected}'"); }
         Is(QcProjectGenerator.AttachmentPackClass("att_vm_holo01_v0_LOD0.cast"), "att_cod_holo01");
         Is(QcProjectGenerator.AttachmentPackClass("vm_jup_reflex02_000_LOD0.cast"), "att_cod_jup_reflex02");
+        Is(QcProjectGenerator.AttachmentPackClass("reflex_base_vm_camo_LOD0.cast"), "att_cod_reflex_base");
     }
 }

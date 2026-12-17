@@ -1,0 +1,182 @@
+<UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:local="using:AlchemyStars.Avalonia"
+ x:Class="AlchemyStars.Avalonia.LegacyQcGeneratorView" x:DataType="local:MainWindowViewModel">
+  <Border Classes="workspace-panel" DragDrop.AllowDrop="True">
+    <Grid RowDefinitions="44,*">
+      <Border Classes="dock-header">
+        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <local:ThemedIcon Classes="product-icon" Glyph="weapon-processing-mode" IsHitTestVisible="False" />
+          <TextBlock Text="{Binding Text.LegacyQcHeader}" Classes="dock-title" />
+        </StackPanel>
+      </Border>
+      <Grid Grid.Row="1" ColumnDefinitions="*,16,*" Margin="14">
+        <!-- Left Turnkey + Collapsed Manual Overrides -->
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Spacing="12">
+            <TextBlock Text="{Binding Text.LegacyQcHelp}" Classes="muted" TextWrapping="Wrap" />
+
+            <!-- Card 1: Auto-detected environment & GMod Addon target -->
+            <Border Classes="card">
+              <StackPanel Spacing="10">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                  <TextBlock Text="{Binding LegacyEnvironmentStatus}" Classes="muted" TextWrapping="Wrap" VerticalAlignment="Center" />
+                  <Button Grid.Column="1" Classes="secondary" Click="RefreshEnvClick" Content="刷新检测"
+                          AutomationProperties.Name="刷新环境检测" />
+                </Grid>
+
+                <StackPanel>
+                  <TextBlock Text="{Binding Text.QcTarget}" Classes="field-label" />
+                  <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding LegacyQcTargetOptions}" SelectedIndex="{Binding LegacyQcTargetIndex, Mode=TwoWay}"
+                            AutomationProperties.Name="{Binding Text.QcTarget}" />
+                  <TextBlock Text="{Binding LegacyQcTargetHelp}" Classes="muted" TextWrapping="Wrap" Margin="0,4,0,0" />
+                </StackPanel>
+
+                <StackPanel Tag="addon" Background="Transparent">
+                  <TextBlock Text="GMod 插件输出目录（直接安装进游戏 addons）" Classes="field-label" TextWrapping="Wrap" />
+                  <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                    <TextBox Text="{Binding LegacyAddonOutputFolder}" AutomationProperties.Name="GMod 插件输出目录" />
+                    <Button Grid.Column="1" Classes="icon" Tag="addon" Click="BrowseTurnkeyClick" ToolTip.Tip="选择 GMod 插件目录"
+                            AutomationProperties.Name="选择 GMod 插件目录">
+                      <local:ThemedIcon Classes="product-icon" Glyph="import-assets" IsHitTestVisible="False" />
+                    </Button>
+                    <Button Grid.Column="2" Classes="secondary" Click="OpenAddonClick" Content="打开目录"
+                            AutomationProperties.Name="打开 GMod 插件目录" />
+                  </Grid>
+                </StackPanel>
+
+                <StackPanel>
+                  <TextBlock Text="{Binding LegacyQcCategoryLabel}" Classes="field-label" TextWrapping="Wrap" />
+                  <TextBox Text="{Binding LegacyQcCategory}" PlaceholderText="{Binding LegacyQcCategoryPlaceholder}"
+                           AutomationProperties.Name="{Binding LegacyQcCategoryLabel}" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
+            <!-- Card 2: One-click IW7 weapon checklist -->
+            <Border Classes="card">
+              <StackPanel Spacing="10">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="一键勾选武器生成 GMod 插件（全自动解包 + 转贴图 + 图标 + 粒子 + 编译 MDL）"
+                             Classes="card-title" TextWrapping="Wrap" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="1" Text="{Binding LegacySelectedCountLabel}" Classes="muted" VerticalAlignment="Center" />
+                </Grid>
+
+                <Grid ColumnDefinitions="*,140,Auto,Auto" ColumnSpacing="6">
+                  <TextBox Text="{Binding LegacyWeaponSearch}" PlaceholderText="搜索武器名或代号（如 R3K / KBAR / Volk / NV4）"
+                           AutomationProperties.Name="搜索武器" />
+                  <ComboBox Grid.Column="1" HorizontalAlignment="Stretch" ItemsSource="{Binding LegacyWeaponClassFilterOptions}"
+                            SelectedIndex="{Binding LegacyWeaponClassFilterIndex, Mode=TwoWay}" AutomationProperties.Name="按枪种筛选" />
+                  <Button Grid.Column="2" Classes="secondary" Click="SelectAllFilteredClick" Content="全选当前"
+                          AutomationProperties.Name="全选当前武器" />
+                  <Button Grid.Column="3" Classes="secondary" Click="ClearSelectionClick" Content="清空"
+                          AutomationProperties.Name="清空已选武器" />
+                </Grid>
+
+                <ListBox ItemsSource="{Binding LegacyFilteredWeapons}" Height="250" AutomationProperties.Name="IW7 可用武器列表">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="local:LegacyCodWeaponEntry">
+                      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8" Margin="2,2">
+                        <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}" VerticalAlignment="Center"
+                                  AutomationProperties.Name="{Binding DisplayName}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                          <TextBlock Text="{Binding SummaryLine}" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <TextBlock Grid.Column="2" Text="{Binding StatusLabel}" Classes="muted" VerticalAlignment="Center" Margin="6,0" />
+                      </Grid>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+
+                <CheckBox IsChecked="{Binding LegacyAutoCompileMdl}" AutomationProperties.Name="自动编译 MDL 到插件">
+                  <TextBlock Text="自动调用 GMod studiomdl.exe 编译 .mdl 并直接安装到插件目录（进游戏即玩）" TextWrapping="Wrap" />
+                </CheckBox>
+                <CheckBox IsChecked="{Binding LegacyForceReExtract}" AutomationProperties.Name="强制重新解包缓存资源">
+                  <TextBlock Text="强制重新从游戏解包已缓存的武器资源" TextWrapping="Wrap" />
+                </CheckBox>
+
+                <Button Classes="primary" Click="BuildSelectedClick" IsEnabled="{Binding !IsBusy}"
+                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                        Content="一键全自动生成并安装选中武器到 GMod" AutomationProperties.Name="一键全自动生成并安装选中武器到 GMod" />
+              </StackPanel>
+            </Border>
+
+            <!-- Advanced collapsed manual mode / single exported folder drop -->
+            <Expander Classes="property-group" Header="其他老 COD 导出目录拖入 / 高级手动模式（BO3 / MWR / AW 等）" IsExpanded="False"
+                      AutomationProperties.Name="其他老 COD 导出目录拖入 / 高级手动模式">
+              <StackPanel Spacing="10" Margin="0,6,0,0">
+                <TextBlock Text="可直接将任意已导出的老 COD 武器根文件夹拖入本页，会自动识别手臂、武器、动画、音效与配件目录。"
+                           Classes="muted" TextWrapping="Wrap" />
+                <StackPanel><TextBlock Text="{Binding Text.QcSubCategory}" Classes="field-label" />
+                  <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding QcSubCategoryOptions}" SelectedIndex="{Binding LegacyQcSubCategoryIndex, Mode=TwoWay}" AutomationProperties.Name="{Binding Text.QcSubCategory}" /></StackPanel>
+                <StackPanel Tag="hands" Background="Transparent"><TextBlock Text="{Binding Text.QcHandsFile}" Classes="field-label" />
+                  <Grid ColumnDefinitions="*,Auto"><TextBox Text="{Binding LegacyQcHandsFile}" AutomationProperties.Name="{Binding Text.QcHandsFile}" />
+                    <Button Grid.Column="1" Classes="icon" Tag="hands" Click="BrowseClick" Margin="6,0,0,0" ToolTip.Tip="{Binding Text.QcHandsFile}" AutomationProperties.Name="{Binding Text.QcHandsFile}"><local:ThemedIcon Classes="product-icon" Glyph="import-assets" IsHitTestVisible="False" /></Button></Grid></StackPanel>
+                <StackPanel Tag="weapon" Background="Transparent"><TextBlock Text="{Binding Text.LegacyQcWeaponFile}" Classes="field-label" />
+                  <Grid ColumnDefinitions="*,Auto"><TextBox Text="{Binding LegacyQcWeaponFile}" AutomationProperties.Name="{Binding Text.LegacyQcWeaponFile}" />
+                    <Button Grid.Column="1" Classes="icon" Tag="weapon" Click="BrowseClick" Margin="6,0,0,0" ToolTip.Tip="{Binding Text.LegacyQcWeaponFile}" AutomationProperties.Name="{Binding Text.LegacyQcWeaponFile}"><local:ThemedIcon Classes="product-icon" Glyph="import-assets" IsHitTestVisible="False" /></Button></Grid></StackPanel>
+                <StackPanel Tag="attachments" Background="Transparent">
+                  <Grid ColumnDefinitions="*,Auto,Auto">
+                    <TextBlock Text="{Binding Text.LegacyQcAttachments}" Classes="field-label" VerticalAlignment="Center" TextWrapping="Wrap" />
+                    <Button Grid.Column="1" Classes="panel-command" Tag="attachments" Click="BrowseClick" ToolTip.Tip="{Binding Text.QcAddAttachments}" AutomationProperties.Name="{Binding Text.QcAddAttachments}"><local:ThemedIcon Classes="product-icon" Glyph="add" IsHitTestVisible="False" /></Button>
+                    <Button Grid.Column="2" Classes="panel-command" Click="RemoveAttachmentClick" ToolTip.Tip="{Binding Text.QcRemoveAttachment}" AutomationProperties.Name="{Binding Text.QcRemoveAttachment}"><local:ThemedIcon Classes="product-icon" Glyph="delete" IsHitTestVisible="False" /></Button>
+                  </Grid>
+                  <ListBox ItemsSource="{Binding LegacyQcAttachments}" SelectedItem="{Binding LegacyQcSelectedAttachment, Mode=TwoWay}" Height="100" AutomationProperties.Name="{Binding Text.LegacyQcAttachments}" />
+                </StackPanel>
+                <StackPanel Tag="anims" Background="Transparent"><TextBlock Text="{Binding Text.QcAnimationsFolder}" Classes="field-label" />
+                  <Grid ColumnDefinitions="*,Auto"><TextBox Text="{Binding LegacyQcAnimationsFolder}" AutomationProperties.Name="{Binding Text.QcAnimationsFolder}" />
+                    <Button Grid.Column="1" Classes="icon" Tag="anims" Click="BrowseClick" Margin="6,0,0,0" ToolTip.Tip="{Binding Text.QcAnimationsFolder}" AutomationProperties.Name="{Binding Text.QcAnimationsFolder}"><local:ThemedIcon Classes="product-icon" Glyph="import-assets" IsHitTestVisible="False" /></Button></Grid></StackPanel>
+                <StackPanel Tag="sounds" Background="Transparent"><TextBlock Text="{Binding Text.QcSoundsFolder}" Classes="field-label" TextWrapping="Wrap" />
+                  <Grid ColumnDefinitions="*,Auto"><TextBox Text="{Binding LegacyQcSoundsFolder}" AutomationProperties.Name="{Binding Text.QcSoundsFolder}" />
+                    <Button Grid.Column="1" Classes="icon" Tag="sounds" Click="BrowseClick" Margin="6,0,0,0" ToolTip.Tip="{Binding Text.QcSoundsFolder}" AutomationProperties.Name="{Binding Text.QcSoundsFolder}"><local:ThemedIcon Classes="product-icon" Glyph="import-assets" IsHitTestVisible="False" /></Button></Grid></StackPanel>
+                <StackPanel Tag="stats" Background="Transparent"><TextBlock Text="{Binding Text.LegacyQcStatsFolder}" Classes="field-label" TextWrapping="Wrap" />
+                  <Grid ColumnDefinitions="*,Auto"><TextBox Text="{Binding LegacyQcStatsFolder}" AutomationProperties.Name="{Binding Text.LegacyQcStatsFolder}" />
+                    <Button Grid.Column="1" Classes="icon" Tag="stats" Click="BrowseClick" Margin="6,0,0,0" ToolTip.Tip="{Binding Text.LegacyQcStatsFolder}" AutomationProperties.Name="{Binding Text.LegacyQcStatsFolder}"><local:ThemedIcon Classes="product-icon" Glyph="import-assets" IsHitTestVisible="False" /></Button></Grid></StackPanel>
+                <StackPanel Tag="output" Background="Transparent"><TextBlock Text="{Binding Text.QcOutputFolder}" Classes="field-label" />
+                  <Grid ColumnDefinitions="*,Auto"><TextBox Text="{Binding LegacyQcOutputFolder}" PlaceholderText="留空自动使用中间目录" AutomationProperties.Name="{Binding Text.QcOutputFolder}" />
+                    <Button Grid.Column="1" Classes="icon" Tag="output" Click="BrowseClick" Margin="6,0,0,0" ToolTip.Tip="{Binding Text.QcOutputFolder}" AutomationProperties.Name="{Binding Text.QcOutputFolder}"><local:ThemedIcon Classes="product-icon" Glyph="import-assets" IsHitTestVisible="False" /></Button></Grid></StackPanel>
+                <TextBlock Text="{Binding Text.QcAttachmentPack}" Classes="field-label" Margin="0,6,0,0" />
+                <StackPanel Tag="attsrc" Background="Transparent"><TextBlock Text="{Binding Text.LegacyQcAttachmentSource}" Classes="field-label" TextWrapping="Wrap" />
+                  <Grid ColumnDefinitions="*,Auto"><TextBox Text="{Binding LegacyQcAttachmentSource}" AutomationProperties.Name="{Binding Text.LegacyQcAttachmentSource}" />
+                    <Button Grid.Column="1" Classes="icon" Tag="attsrc" Click="BrowseClick" Margin="6,0,0,0" ToolTip.Tip="{Binding Text.LegacyQcAttachmentSource}" AutomationProperties.Name="{Binding Text.LegacyQcAttachmentSource}"><local:ThemedIcon Classes="product-icon" Glyph="import-assets" IsHitTestVisible="False" /></Button></Grid></StackPanel>
+                <StackPanel Tag="reticles" Background="Transparent"><TextBlock Text="{Binding Text.QcReticleFolder}" Classes="field-label" TextWrapping="Wrap" />
+                  <Grid ColumnDefinitions="*,Auto"><TextBox Text="{Binding LegacyQcReticleFolder}" AutomationProperties.Name="{Binding Text.QcReticleFolder}" />
+                    <Button Grid.Column="1" Classes="icon" Tag="reticles" Click="BrowseClick" Margin="6,0,0,0" ToolTip.Tip="{Binding Text.QcReticleFolder}" AutomationProperties.Name="{Binding Text.QcReticleFolder}"><local:ThemedIcon Classes="product-icon" Glyph="import-assets" IsHitTestVisible="False" /></Button></Grid></StackPanel>
+                <StackPanel Tag="icons" Background="Transparent"><TextBlock Text="{Binding Text.LegacyQcIconFolder}" Classes="field-label" TextWrapping="Wrap" />
+                  <Grid ColumnDefinitions="*,Auto"><TextBox Text="{Binding LegacyQcIconFolder}" AutomationProperties.Name="{Binding Text.LegacyQcIconFolder}" />
+                    <Button Grid.Column="1" Classes="icon" Tag="icons" Click="BrowseClick" Margin="6,0,0,0" ToolTip.Tip="{Binding Text.LegacyQcIconFolder}" AutomationProperties.Name="{Binding Text.LegacyQcIconFolder}"><local:ThemedIcon Classes="product-icon" Glyph="import-assets" IsHitTestVisible="False" /></Button></Grid></StackPanel>
+                <StackPanel Tag="attout" Background="Transparent"><TextBlock Text="{Binding Text.QcAttachmentPackOutput}" Classes="field-label" TextWrapping="Wrap" />
+                  <Grid ColumnDefinitions="*,Auto"><TextBox Text="{Binding LegacyQcAttachmentPackOutput}" AutomationProperties.Name="{Binding Text.QcAttachmentPackOutput}" />
+                    <Button Grid.Column="1" Classes="icon" Tag="attout" Click="BrowseClick" Margin="6,0,0,0" ToolTip.Tip="{Binding Text.QcAttachmentPackOutput}" AutomationProperties.Name="{Binding Text.QcAttachmentPackOutput}"><local:ThemedIcon Classes="product-icon" Glyph="import-assets" IsHitTestVisible="False" /></Button></Grid></StackPanel>
+                <Button Classes="secondary" Click="GenerateAttachmentPackClick" IsEnabled="{Binding !IsBusy}" Content="{Binding Text.QcGenerateAttachmentPack}" HorizontalAlignment="Left" />
+                <StackPanel><TextBlock Text="{Binding Text.QcPrintName}" Classes="field-label" TextWrapping="Wrap" />
+                  <TextBox Text="{Binding LegacyQcPrintName}" PlaceholderText="NV4" AutomationProperties.Name="{Binding Text.QcPrintName}" /></StackPanel>
+                <StackPanel><TextBlock Text="{Binding Text.QcModelName}" Classes="field-label" />
+                  <TextBox Text="{Binding LegacyQcModelName}" PlaceholderText="weapons/iw7/nv4" AutomationProperties.Name="{Binding Text.QcModelName}" /></StackPanel>
+                <StackPanel><TextBlock Text="{Binding Text.QcMaterialsPath}" Classes="field-label" />
+                  <TextBox Text="{Binding LegacyQcMaterialsPath}" PlaceholderText="models/weapons/iw7_nv4/" AutomationProperties.Name="{Binding Text.QcMaterialsPath}" /></StackPanel>
+                <StackPanel Spacing="6">
+                  <CheckBox IsChecked="{Binding LegacyQcIncludeHands}" AutomationProperties.Name="{Binding Text.QcIncludeHands}">
+                    <TextBlock Text="{Binding Text.QcIncludeHands}" TextWrapping="Wrap" />
+                  </CheckBox>
+                  <CheckBox IsChecked="{Binding LegacyQcConvertMaterials}" AutomationProperties.Name="{Binding Text.QcConvertMaterials}">
+                    <TextBlock Text="{Binding Text.QcConvertMaterials}" TextWrapping="Wrap" />
+                  </CheckBox>
+                  <CheckBox IsChecked="{Binding LegacyQcSurfaceGgx}" IsEnabled="{Binding LegacyQcConvertMaterials}" AutomationProperties.Name="{Binding Text.QcSurfaceGgx}">
+                    <TextBlock Text="{Binding Text.QcSurfaceGgx}" TextWrapping="Wrap" />
+                  </CheckBox>
+                  <Grid ColumnDefinitions="Auto,*" IsEnabled="{Binding LegacyQcConvertMaterials}">
+                    <TextBlock Text="{Binding Text.QcMaterialSize}" VerticalAlignment="Center" Margin="0,0,12,0" />
+                    <ComboBox Grid.Column="1" HorizontalAlignment="Left" MinWidth="120" ItemsSource="{Binding QcMaterialSizeOptions}" SelectedIndex="{Binding LegacyQcMaterialSizeIndex, Mode=TwoWay}" AutomationProperties.Name="{Binding Text.QcMaterialSize}" />
+                  </Grid></StackPanel>
+                <Button Classes="primary" Click="GenerateClick" IsEnabled="{Binding !IsBusy}" Content="{Binding Text.QcGenerate}" HorizontalAlignment="Left" />
+              </StackPanel>
+            </Expander>
+          </StackPanel>
+        </ScrollViewer>
+        <!-- Result -->
+        <TextBox Grid.Column="2" Text="{Binding LegacyQcLog}" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True"
+            VerticalAlignment="Stretch" VerticalContentAlignment="Top" AutomationProperties.Name="{Binding Text.LegacyQcNavigation}" />
+      </Grid>
+    </Grid>
+  </Border>
+</UserControl>

@@ -22,11 +22,13 @@ public static partial class CodSoundResolver
     /// <summary>Foley aliases fired by 5004 events in the given QC sequence bodies.</summary>
     public static IReadOnlyList<string> Aliases(IEnumerable<string> bodies) =>
         bodies.SelectMany(body => SoundEvent().Matches(body).Select(match => match.Groups[1].Value))
-            .Where(name => name.StartsWith("wfoly", StringComparison.OrdinalIgnoreCase))
+            .Where(name => name.StartsWith("wfoly", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("wpfoly", StringComparison.OrdinalIgnoreCase)
+                || (name.StartsWith("weap_", StringComparison.OrdinalIgnoreCase) && name.EndsWith("_plr", StringComparison.OrdinalIgnoreCase)))
             .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToArray();
 
-    /// <param name="script">Sound script the sound.Add calls are appended to (shared with <see cref="CodFireSound"/>).</param>
-    public static CodSoundSet Resolve(IReadOnlyList<string> aliases, string soundDirectory, string output, string weaponName, string script)
+    /// <param name="script">Sound script the sound.Add (or CW 2.5 addReloadSound) calls are appended to (shared with <see cref="CodFireSound"/>).</param>
+    public static CodSoundSet Resolve(IReadOnlyList<string> aliases, string soundDirectory, string output, string weaponName, string script, bool cw25 = false)
     {
         var table = AliasTable(soundDirectory);
         var missing = new List<string>();
@@ -36,24 +38,51 @@ public static partial class CodSoundResolver
         var target = Path.Combine(output, "sound", "weapons", weaponName);
         foreach (var alias in aliases)
         {
-            if (!table.TryGetValue(alias, out var files)) { missing.Add($"{alias}  (not in alias table)"); continue; }
             var paths = new List<string>();
-            foreach (var file in files)
+            if (table.TryGetValue(alias, out var files))
             {
-                var source = Find(soundDirectory, file);
-                if (source is null) { missing.Add($"{alias}  → {file}"); continue; }
-                var name = Path.GetFileName(file).Split('.')[0] + Path.GetExtension(source).ToLowerInvariant();
-                Directory.CreateDirectory(target);
-                Copy(source, Path.Combine(target, name));
-                paths.Add($"weapons/{weaponName}/{name}");
-                if (Level().Match(file) is { Success: true } level) levels[alias] = int.Parse(level.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+                foreach (var file in files)
+                {
+                    var source = Find(soundDirectory, file);
+                    if (source is null) { missing.Add($"{alias}  → {file}"); continue; }
+                    var name = Path.GetFileName(file).Split('.')[0] + Path.GetExtension(source).ToLowerInvariant();
+                    Directory.CreateDirectory(target);
+                    Copy(source, Path.Combine(target, name));
+                    paths.Add($"weapons/{weaponName}/{name}");
+                    if (Level().Match(file) is { Success: true } level) levels[alias] = int.Parse(level.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+                }
+            }
+            else if (FindDirect(soundDirectory, alias) is { Length: > 0 } directFiles)
+            {
+                foreach (var source in directFiles)
+                {
+                    var name = Path.GetFileNameWithoutExtension(source).Split('.')[0] + Path.GetExtension(source).ToLowerInvariant();
+                    Directory.CreateDirectory(target);
+                    Copy(source, Path.Combine(target, name));
+                    paths.Add($"weapons/{weaponName}/{name}");
+                }
+            }
+            else
+            {
+                missing.Add($"{alias}  (not in alias table)");
+                continue;
             }
             if (paths.Count > 0) resolved[alias] = [.. paths];
         }
         if (resolved.Count == 0) return new(resolved, missing, null);
-        var lua = new StringBuilder("\n-- Foley: CoD aliases the viewmodel's QC events / ARC9 EventTable play\n");
+        var lua = new StringBuilder(cw25
+            ? "\n-- Foley: CoD aliases played by SWEP.Sounds\n"
+            : "\n-- Foley: CoD aliases the viewmodel's QC events / ARC9 EventTable play\n");
         foreach (var (alias, paths) in resolved)
         {
+            if (cw25)
+            {
+                var soundExpr = paths.Length == 1
+                    ? $"\"{paths[0]}\""
+                    : "{\n" + string.Join(",\n", paths.Select(path => $"    \"{path}\"")) + "\n}";
+                lua.AppendLine($"CustomizableWeaponry:addReloadSound(\"{alias}\", {soundExpr})");
+                continue;
+            }
             lua.AppendLine().AppendLine("sound.Add({");
             lua.AppendLine($"    name = \"{alias}\",");
             lua.AppendLine("    channel = CHAN_AUTO,");
@@ -140,6 +169,44 @@ public static partial class CodSoundResolver
     {
         var stem = Path.Combine(soundDirectory, file.Replace('\\', Path.DirectorySeparatorChar));
         return new[] { ".wav", ".ogg", ".mp3" }.Select(extension => stem + extension).FirstOrDefault(File.Exists);
+    }
+
+    private static string[] FindDirect(string soundDirectory, string alias)
+    {
+        if (!Directory.Exists(soundDirectory)) return [];
+        foreach (var ext in new[] { ".wav", ".ogg", ".mp3" })
+        {
+            if (CodFolders.Find([soundDirectory], [alias], ext) is { } exact)
+                return [exact];
+        }
+        // IW7 animation notetracks look like weap_<w>_<action>_plr and map to wpfoly_<w>_<action>*.wav / vestgear_<w>_<action>*.wav.
+        if (alias.StartsWith("weap_", StringComparison.OrdinalIgnoreCase) && alias.EndsWith("_plr", StringComparison.OrdinalIgnoreCase))
+        {
+            var body = alias[5..^4];
+            var sep = body.IndexOf('_');
+            if (sep > 0)
+            {
+                var weapon = body[..sep];
+                var action = body[(sep + 1)..];
+                var candidates = new[]
+                {
+                    action,
+                    action.StartsWith("reload_", StringComparison.OrdinalIgnoreCase) ? action[7..] : "",
+                    action.StartsWith("clip", StringComparison.OrdinalIgnoreCase) ? "reload_" + action : "",
+                }.Where(a => a.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                var allWavs = Directory.GetFiles(soundDirectory, "*.wav", SearchOption.AllDirectories);
+                foreach (var prefix in new[] { $"wpfoly_{weapon}_", $"vestgear_{weapon}_" })
+                {
+                    foreach (var act in candidates)
+                    {
+                        var hits = allWavs.Where(p => Path.GetFileNameWithoutExtension(p).StartsWith(prefix + act, StringComparison.OrdinalIgnoreCase))
+                            .Order(StringComparer.OrdinalIgnoreCase).ToArray();
+                        if (hits.Length > 0) return hits;
+                    }
+                }
+            }
+        }
+        return [];
     }
 
     /// <summary>Copies a sound; 16-bit PCM wav at a rate Source cannot play is linearly resampled to 44.1 kHz.</summary>

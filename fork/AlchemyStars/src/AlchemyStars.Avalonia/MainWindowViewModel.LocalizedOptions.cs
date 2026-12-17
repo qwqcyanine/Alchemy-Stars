@@ -40,6 +40,9 @@ public sealed partial class MainWindowViewModel
         QcMwLayoutOptions[1].Label = Text.QcMwLayoutSingle;
         QcSubCategoryOptions[0].Label = Text.QcSubCategoryAuto;
         OnPropertyChanged(nameof(QcTargetHelp));
+        OnPropertyChanged(nameof(QcCategoryLabel));
+        OnPropertyChanged(nameof(LegacyQcTargetHelp));
+        OnPropertyChanged(nameof(LegacyQcCategoryLabel));
         RefreshCodLocalizedOptions();
         static void Refresh(IReadOnlyList<LocalizedOption> options, string[] labels)
         {

@@ -15,6 +15,7 @@ public enum WorkspacePage
     CodWeaponDb,
     ModelMerger,
     QcGenerator,
+    LegacyQcGenerator,
 }
 
 public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IDisposable
@@ -122,6 +123,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IDispo
             OnPropertyChanged(nameof(IsCastOutput));
             SelectedDual = workspace.DualAnimations.FirstOrDefault();
             LoadQcFromWorkspace();
+            LoadLegacyQcFromWorkspace();
         }
     }
 
@@ -144,6 +146,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IDispo
         WorkspacePage.CodWeaponDb => Text.CodDbNavigation,
         WorkspacePage.ModelMerger => Text.ModelMergerNavigation,
         WorkspacePage.QcGenerator => Text.QcNavigation,
+        WorkspacePage.LegacyQcGenerator => Text.LegacyQcNavigation,
         _ => Text.AnimationBlend,
     };
     public string WindowTitle => $"{Text.ProductName} | {CurrentProjectLabel} | {Version}";
@@ -225,7 +228,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IDispo
         }
     }
     public bool HasSelectedLayer => SelectedLayer is not null;
-    public WorkspacePage SelectedPage { get => selectedPage; private set { selectedPage = value; if (value is WorkspacePage.Settings or WorkspacePage.About or WorkspacePage.CodWeaponDb or WorkspacePage.ModelMerger or WorkspacePage.QcGenerator) Preview.Pause(); OnPropertyChanged(); RaisePageState(); } }
+    public WorkspacePage SelectedPage { get => selectedPage; private set { selectedPage = value; if (value is WorkspacePage.Settings or WorkspacePage.About or WorkspacePage.CodWeaponDb or WorkspacePage.ModelMerger or WorkspacePage.QcGenerator or WorkspacePage.LegacyQcGenerator) Preview.Pause(); OnPropertyChanged(); RaisePageState(); } }
     public bool IsAnimationsPage => SelectedPage == WorkspacePage.Animations;
     public bool IsModelPartsPage => SelectedPage == WorkspacePage.ModelParts;
     public bool IsSettingsPage => SelectedPage == WorkspacePage.Settings;
@@ -276,6 +279,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IDispo
         // The weapon database is loaded lazily so startup never pays for parsing
         // a several-megabyte snapshot the user may not open.
         if (page == WorkspacePage.CodWeaponDb) _ = EnsureCodWeaponDbLoadedAsync();
+        if (page == WorkspacePage.LegacyQcGenerator) EnsureLegacyInitialized();
     }
 
     public void NewProject()
@@ -305,7 +309,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IDispo
             SelectedAnimation = Animations.FirstOrDefault();
             SelectedPart = Parts.FirstOrDefault();
             FooterStatus = string.Format(CultureInfo.CurrentCulture, Text.ProjectLoaded, Path.GetFileName(CurrentProjectPath));
-            if (!IsQcPage) SelectPage(WorkspacePage.Animations);
+            if (!IsAnyQcPage) SelectPage(WorkspacePage.Animations);
         }
         catch (Exception exception)
         {
@@ -323,6 +327,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IDispo
         try
         {
             SaveQcToWorkspace();
+            SaveLegacyQcToWorkspace();
             projectStore.Save(Workspace, destination);
             CurrentProjectPath = Path.GetFullPath(destination);
             preferences.RememberDirectory("project", CurrentProjectPath);
@@ -976,6 +981,8 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged, IDispo
         OnPropertyChanged(nameof(IsCodWeaponDbPage));
         OnPropertyChanged(nameof(IsModelMergerPage));
         OnPropertyChanged(nameof(IsQcPage));
+        OnPropertyChanged(nameof(IsLegacyQcPage));
+        OnPropertyChanged(nameof(IsAnyQcPage));
         OnPropertyChanged(nameof(ShowsProjectToolbar));
     }
 

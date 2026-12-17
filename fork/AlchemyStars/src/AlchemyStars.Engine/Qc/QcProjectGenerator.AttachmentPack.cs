@@ -14,7 +14,7 @@ namespace AlchemyStars.Engine;
 /// <param name="IconDirectory">Optional saluki images/icon_attachment: each part's CoD UI icon becomes its ATTACHMENT.Icon.</param>
 public sealed record MwAttachmentPackRequest(IReadOnlyList<string> Casts, string ReticleDirectory, string OutputDirectory, int MaterialMaxSize = 2048,
     string StatsFile = "", string IconDirectory = "", IReadOnlyDictionary<string, (string Class, string Token)>? Overrides = null,
-    QcTarget Target = QcTarget.MwBase);
+    QcTarget Target = QcTarget.MwBase, bool SurfaceGgx = false);
 
 /// <param name="Qcs">QC projects written; an optic also writes its _hide QC.</param>
 /// <param name="LuaFiles">One Lua per part for the selected base; its first line names the bone it mounts on.</param>
@@ -29,15 +29,26 @@ public static partial class QcProjectGenerator
     /// CoD attachment pockets: a stem minus its export prefix, the BOM's _LOD suffix and a trailing _v0 / _000.
     /// </summary>
     private static string AttachmentToken(string stem) =>
-        AttachmentTokenSuffix().Replace(ViewModelAttachmentPrefix().Replace(LodSuffix().Replace(stem, ""), ""), "");
+        AttachmentTokenSuffix().Replace(
+            Iw7AttachmentSuffix().Replace(
+                Iw7AttachmentPrefix().Replace(
+                    ViewModelAttachmentPrefix().Replace(LodSuffix().Replace(stem, ""), ""),
+                    ""),
+                ""),
+            "");
 
     /// <summary>att_cod_&lt;token&gt;: model, QC, lua and material names of one converted CoD attachment.</summary>
     public static string AttachmentPackClass(string castPath) =>
         "att_cod_" + MwBaseLua.Identifier(AttachmentToken(Path.GetFileNameWithoutExtension(castPath)));
 
     /// <summary>Only viewmodel parts convert: the same attachment's worldmodel bonemerges nowhere.</summary>
-    public static bool IsAttachmentPackCast(string castPath) =>
-        ViewModelAttachmentPrefix().IsMatch(LodSuffix().Replace(Path.GetFileNameWithoutExtension(castPath), ""));
+    public static bool IsAttachmentPackCast(string castPath)
+    {
+        var stem = LodSuffix().Replace(Path.GetFileNameWithoutExtension(castPath), "");
+        if (stem.Contains("_wm", StringComparison.OrdinalIgnoreCase) || stem.StartsWith("wm_", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return ViewModelAttachmentPrefix().IsMatch(stem) || Iw7ViewModelSuffix().IsMatch(stem);
+    }
 
     /// <summary>
     /// Compiles every CoD attachment as its own MW Base model — one bodygroup plus an idle, bonemerged onto the viewmodel by
@@ -49,7 +60,7 @@ public static partial class QcProjectGenerator
     // Blueprint variants reuse model conversion, not the pack's standalone MW Base / ARC9 registrations.
     private static MwAttachmentPackResult GenerateAttachmentPack(MwAttachmentPackRequest request, bool modelsOnly)
     {
-        if (request.Target is not (QcTarget.MwBase or QcTarget.Arc9)) throw new ArgumentOutOfRangeException(nameof(request.Target));
+        if (request.Target is not (QcTarget.MwBase or QcTarget.Arc9 or QcTarget.Cw25)) throw new ArgumentOutOfRangeException(nameof(request.Target));
         CodFolders.Reset();
         // Trimmed: a folder picker's trailing separator would break the stale-injector cleanup paths.
         var output = Path.TrimEndingDirectorySeparator(Path.GetFullPath(request.OutputDirectory));
@@ -70,7 +81,7 @@ public static partial class QcProjectGenerator
             foreach (var cast in request.Casts.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase))
             {
                 var stem = LodSuffix().Replace(Path.GetFileNameWithoutExtension(cast), "");
-                if (!ViewModelAttachmentPrefix().IsMatch(stem)) { log.Add($"skip {stem}: not a viewmodel attachment"); continue; }
+                if (!IsAttachmentPackCast(cast)) { log.Add($"skip {stem}: not a viewmodel attachment"); continue; }
                 // Blueprint variants (WriteBlueprints) compile under their own class but decide sight/muzzle layout by their base part.
                 var (className, token) = request.Overrides?.GetValueOrDefault(cast) is { Class: not null } given
                     ? given : (AttachmentPackClass(cast), AttachmentPackClass(cast)["att_cod_".Length..]);
@@ -97,8 +108,10 @@ public static partial class QcProjectGenerator
                 var mesh = $"meshes/{className}.smd";
                 var bodygroups = "";
                 var attachmentLines = new List<string>();
-                string lua;
-                string arc9;
+                string lua = "";
+                string arc9 = "";
+                string cw25 = "";
+                var extraCdMaterials = Array.Empty<string>();
                 if (category == "sights")
                 {
                     if (names.Contains("tag_reticle_attach")) attachmentLines.Add(AttachmentLine("reticle", "tag_reticle_attach"));
@@ -106,17 +119,55 @@ public static partial class QcProjectGenerator
                     if (names.Contains("tag_reticle_attach2")) attachmentLines.Add(AttachmentLine("reticle2", "tag_reticle_attach2"));
                     var sight = AttachmentSight(token);
                     var optic = sight.Base != "att_sight_1x";
-                    if (optic && hide.Count == 0)
+                    if (optic && hide.Count == 0 && (request.Target != QcTarget.Cw25 || lens.Count == 0))
                     {
                         log.Add($"-- {className}: no lens-hide mesh, packaged as a 1x sight");
                         sight = ("att_sight_1x", sight.Reticle, sight.Size, null);
                         optic = false;
                     }
-                    // A red dot keeps its lens in the optic bodygroup; an optic moves it to the "lens" bodygroup att_optic swaps.
-                    SmdModelExporter.Save(Path.Combine(output, mesh), merged, plan.Skeleton, Inches,
-                        keepMeshes: optic ? body : Keep(AttachmentMesh.Body, AttachmentMesh.Lens));
-                    bodygroups = Bodygroup("optic", Studio(mesh));
-                    if (optic)
+                    if (request.Target == QcTarget.Cw25 && optic)
+                    {
+                        // CW 2.5 binds SWEP.TSGlass = Material("cw2/attachments/lens/rt") directly onto the scope's ocular lens mesh,
+                        // and projects the reticle & circular eye-box shadow mask centered in [0..1] UV space.
+                        var rtMeshes = SelectCw25PipMeshes(merged, hide, lens, meshMaterials);
+                        var rtMaterials = rtMeshes.Select(index => meshMaterials[index]).Where(name => name.Length > 0)
+                            .Distinct(StringComparer.OrdinalIgnoreCase).ToDictionary(name => name, _ => "rt", StringComparer.OrdinalIgnoreCase);
+                        var cwCast = Stage(cast, Path.Combine(staging, className + "_cw.cast"), rtMaterials);
+                        var cwPlan = Plan([new ModelPartSpec(cwCast, ModelPartKind.Attachment)]);
+                        var cwMerged = Path.Combine(staging, className + "_cw.merged.cast");
+                        MayaCastPackage.SaveModel(cwMerged, cwPlan, AnimationConverter.TranslatorFactory);
+                        var keepCw = Keep(AttachmentMesh.Body).Concat(rtMeshes).ToHashSet();
+                        // VMH's magnifier (j_flip_magnifier) is folded -90° in bind pose; project its RT UVs in its upright 2x pose.
+                        Func<System.Numerics.Vector3, System.Numerics.Vector3>? vmhUpright = null;
+                        if (cwPlan.Skeleton.Bones.FirstOrDefault(b => string.Equals(b.Name, "j_flip_magnifier", StringComparison.OrdinalIgnoreCase)) is { } flipBone)
+                        {
+                            var pivot = flipBone.BaseLocalTranslation * Inches;
+                            var unflip = System.Numerics.Quaternion.Conjugate(flipBone.BaseLocalRotation);
+                            vmhUpright = pos => pivot + System.Numerics.Vector3.Transform(pos - pivot, unflip);
+                        }
+                        var rtPip = ExtractPipScopeLens(cwMerged, rtMeshes, vmhUpright);
+                        Func<string, System.Numerics.Vector3, System.Numerics.Vector2>? rtUv = rtPip is { } rp
+                            && MathF.Max(MathF.Abs(rp.UAxis.Y), MathF.Abs(rp.VAxis.Z)) is > 1e-4f and var radius
+                            ? (_, pos) =>
+                            {
+                                var p = vmhUpright is not null ? vmhUpright(pos) : pos;
+                                return new System.Numerics.Vector2(
+                                    0.5f + (rp.Center.Y - p.Y) / (2f * radius),
+                                    0.5f + (p.Z - rp.Center.Z) / (2f * radius));
+                            }
+                            : null;
+                        SmdModelExporter.Save(Path.Combine(output, mesh), cwMerged, cwPlan.Skeleton, Inches, keepMeshes: keepCw, uvOverride: rtUv);
+                        bodygroups = Bodygroup("optic", Studio(mesh));
+                        extraCdMaterials = ["cw2/attachments/lens/"];
+                    }
+                    else
+                    {
+                        // A red dot keeps its lens in the optic bodygroup; an optic moves it to the "lens" bodygroup att_optic swaps.
+                        SmdModelExporter.Save(Path.Combine(output, mesh), merged, plan.Skeleton, Inches,
+                            keepMeshes: optic ? body : Keep(AttachmentMesh.Body, AttachmentMesh.Lens));
+                        bodygroups = Bodygroup("optic", Studio(mesh));
+                    }
+                    if (optic && request.Target != QcTarget.Cw25)
                     {
                         var lensMesh = $"meshes/{className}_lens.smd";
                         SmdModelExporter.Save(Path.Combine(output, lensMesh), merged, plan.Skeleton, Inches, keepMeshes: lens);
@@ -151,7 +202,51 @@ public static partial class QcProjectGenerator
                     if (optic && rtIndex < 0)
                         rtIndex = modelMaterials.FindIndex(name => !name.Contains("reticle_ui_stencil", StringComparison.OrdinalIgnoreCase)
                             && lens.Any(index => meshMaterials[index] == name));
-                    arc9 = Arc9SightLua(sight.Base, sight.Size, reticle, BarrelTags(plan.Skeleton).GetValueOrDefault("tag_reticle_attach").P, rtIndex, thermal, RtReticleScale(merged));
+                    var eyeLocal = BarrelTags(plan.Skeleton).GetValueOrDefault("tag_reticle_attach").P;
+                    arc9 = Arc9SightLua(sight.Base, sight.Size, reticle, eyeLocal, rtIndex, thermal, RtReticleScale(merged));
+                    if (request.Target == QcTarget.Cw25)
+                    {
+                        var lensSet = lens.Count > 0 ? lens : hide;
+                        var rtSet = SelectCw25PipMeshes(merged, hide, lens, meshMaterials);
+                        var isVmh = plan.Skeleton.Bones.Any(b => string.Equals(b.Name, "j_flip_magnifier", StringComparison.OrdinalIgnoreCase));
+                        Func<System.Numerics.Vector3, System.Numerics.Vector3>? vmhUpright2 = null;
+                        if (isVmh && plan.Skeleton.Bones.FirstOrDefault(b => string.Equals(b.Name, "j_flip_magnifier", StringComparison.OrdinalIgnoreCase)) is { } fb2)
+                        {
+                            var pv2 = fb2.BaseLocalTranslation * Inches;
+                            var uf2 = System.Numerics.Quaternion.Conjugate(fb2.BaseLocalRotation);
+                            vmhUpright2 = pos => pv2 + System.Numerics.Vector3.Transform(pos - pv2, uf2);
+                        }
+                        // For VMH (1x/2x flip magnifier), extract the 1x stencil aperture from its upright front stencil_outline window.
+                        IReadOnlyList<System.Numerics.Vector3> aperture;
+                        if (isVmh)
+                        {
+                            var stencilSet = Enumerable.Range(0, meshMaterials.Length)
+                                .Where(i => meshMaterials[i].Equals("stencil_outline", StringComparison.OrdinalIgnoreCase))
+                                .ToHashSet();
+                            aperture = ExtractLensAperture(merged, stencilSet.Count > 0 ? stencilSet : lensSet);
+                        }
+                        else
+                        {
+                            aperture = optic ? [] : ExtractLensAperture(merged, lensSet);
+                        }
+                        var pip = optic ? ExtractPipScopeLens(merged, rtSet, vmhUpright2) : null;
+                        var vmh1xReticle = isVmh ? ReticleMaterial(request, materials, reticles, "reticle_reflex_default2", log) : null;
+                        (System.Numerics.Vector3 Pos, float RollDeg, string Reticle, IReadOnlyList<System.Numerics.Vector3> Aperture)? backup = null;
+                        var tags = BarrelTags(plan.Skeleton);
+                        if (!isVmh && tags.TryGetValue("tag_reticle_attach2", out var ret2) && MathF.Abs(ret2.P.Y) > 0.3f)
+                        {
+                            float rollDeg = 45f * MathF.Sign(-ret2.P.Y);
+                            if (plan.Skeleton.Bones.FirstOrDefault(b => string.Equals(b.Name, "j_front_sight", StringComparison.OrdinalIgnoreCase)) is { } fs)
+                            {
+                                var e = SmdAnimationExporter.ToEulerXyz(fs.BaseLocalRotation) * (180f / MathF.PI);
+                                if (MathF.Abs(e.X) > 10f) rollDeg = e.X;
+                            }
+                            var cantedRet = ReticleMaterial(request, materials, reticles, "reticle_canted_bluedot", log);
+                            var cantedAperture = ExtractLensAperture(merged, lensSet, nearPoint: ret2.P, maxDist: 1.25f);
+                            backup = (ret2.P, rollDeg, cantedRet, cantedAperture);
+                        }
+                        cw25 = Cw25SightLua(mount, className, token, Cw25AttachmentName(token, category, stats), sight.Base, reticle, eyeLocal, aperture, pip, backup, vmh1xReticle);
+                    }
                 }
                 else
                 {
@@ -167,14 +262,18 @@ public static partial class QcProjectGenerator
                     lua = category == "muzzles" ? MuzzleLua(mount, className, token, stats) : GripLua(mount, className, token, stats);
                     arc9 = category != "muzzles" ? ""
                         : "ATT.MuzzleDevice = true\n" + (token.Contains("silencer", StringComparison.Ordinal) ? "ATT.Silencer = true\nATT.MuzzleParticleOverride = \"muzzleflash_suppressed\"\n" : "");
+                    if (request.Target == QcTarget.Cw25)
+                        cw25 = Cw25AttachmentLua(mount, className, token, category, Cw25AttachmentName(token, category, stats),
+                            stats is not null && stats.Knows(token) ? stats.Mods(token) : null);
                 }
                 // Body and lens materials the converter skips are CoD lens glass: MW Base shades them like attachment_reflex_02_glass.
                 foreach (var material in parts.Select((part, index) => (part, index))
-                    .Where(item => item.part is AttachmentMesh.Body or AttachmentMesh.Lens).Select(item => meshMaterials[item.index]))
-                    if (material.Length > 0 && !ConvertedMaterial(material) && !MwBaseAttachmentMaterial(material)) glass.Add(material);
+                    .Where(item => item.part is AttachmentMesh.Body or AttachmentMesh.Lens or AttachmentMesh.Hide).Select(item => meshMaterials[item.index]))
+                    if (material.Length > 0 && !ConvertedMaterial(material) && (request.Target == QcTarget.Cw25 || !MwBaseAttachmentMaterial(material)))
+                        glass.Add(material);
 
                 var qc = Path.Combine(output, className + ".qc");
-                File.WriteAllText(qc, AttachmentQc(className, bodygroups, plan.Skeleton, attachmentLines, mesh));
+                File.WriteAllText(qc, AttachmentQc(className, bodygroups, plan.Skeleton, attachmentLines, mesh, extraCdMaterials: extraCdMaterials));
                 qcs.Add(qc);
                 if (modelsOnly) continue;
 
@@ -182,21 +281,45 @@ public static partial class QcProjectGenerator
                 if (icon is not null)
                     lua = IconLine().Replace(lua, $"$0ATTACHMENT.Icon = Material(\"{icon}\")\n", 1);
                 else if (request.IconDirectory.Trim().Length > 0) log.Add($"-- {className}: no icon PNG");
-                var luaFile = request.Target == QcTarget.MwBase
-                    ? Path.Combine(output, "lua", "weapons", "mg_base", "modules", "attachmentss", "cod", category, className + ".lua")
-                    : Path.Combine(output, "lua", "arc9", "common", "attachments", className + ".lua");
+                var luaFile = request.Target switch
+                {
+                    QcTarget.MwBase => Path.Combine(output, "lua", "weapons", "mg_base", "modules", "attachmentss", "cod", category, className + ".lua"),
+                    QcTarget.Arc9 => Path.Combine(output, "lua", "arc9", "common", "attachments", className + ".lua"),
+                    _ => Path.Combine(output, "lua", "cw", "shared", "attachments", className + ".lua"),
+                };
                 Directory.CreateDirectory(Path.GetDirectoryName(luaFile)!);
-                LuaFile.Write(luaFile, request.Target == QcTarget.MwBase ? lua
-                    : Arc9AttachmentLua(mount, className, AttachmentName(token, stats), icon, arc9,
-                        stats is not null && stats.Knows(token) ? stats.Mods(token) : null, stats?.Name(token + "_desc")));
+                LuaFile.Write(luaFile, request.Target switch
+                {
+                    QcTarget.MwBase => lua,
+                    QcTarget.Arc9 => Arc9AttachmentLua(mount, className, AttachmentName(token, stats), icon, arc9,
+                        stats is not null && stats.Knows(token) ? stats.Mods(token) : null, stats?.Name(token + "_desc")),
+                    _ => InsertCw25Icon(cw25, icon),
+                });
                 luas.Add(luaFile);
             }
-            log.AddRange(CodMaterialConverter.Convert(staged, materials, AttachmentPackMaterials + "/", VmtEnvmapStyle.MwBase,
-                request.MaterialMaxSize, ConvertedMaterial));
-            foreach (var material in glass) File.WriteAllText(Path.Combine(materials, material + ".vmt"), GlassVmt);
+            var envStyle = request.Target switch
+            {
+                QcTarget.Arc9 => VmtEnvmapStyle.Arc9,
+                QcTarget.Cw25 => VmtEnvmapStyle.Cw25,
+                _ => VmtEnvmapStyle.MwBase,
+            };
+            log.AddRange(CodMaterialConverter.Convert(staged, materials, AttachmentPackMaterials + "/", envStyle,
+                request.MaterialMaxSize, ConvertedMaterial, surfaceGgx: request.SurfaceGgx));
+            var glassVmt = request.Target == QcTarget.Cw25 ? Cw25ClearLensVmt : GlassVmt;
+            foreach (var material in glass) File.WriteAllText(Path.Combine(materials, material + ".vmt"), glassVmt);
             if (!modelsOnly && request.Target == QcTarget.Arc9) File.WriteAllText(Path.Combine(materials, "arc9_lens_clear.vmt"), Arc9ClearLensVmt);
-            foreach (var lensMaterial in lenses) File.WriteAllText(Path.Combine(materials, lensMaterial + "_lens.vmt"), ScopeLensVmt);
+            if (!modelsOnly && request.Target == QcTarget.MwBase)
+                foreach (var lensMaterial in lenses) File.WriteAllText(Path.Combine(materials, lensMaterial + "_lens.vmt"), ScopeLensVmt);
             // Weapons generated next to the pack list its parts in their own customization.lua (AttachmentPackParts).
+            if (!modelsOnly && request.Target == QcTarget.Cw25)
+            {
+                File.WriteAllText(Path.Combine(materials, "stencil_outline.vmt"), Cw25InvisibleStencilVmt);
+                File.WriteAllText(Path.Combine(materials, "digital_lens_idle.vmt"), Cw25DigitalLensIdleVmt);
+                var blankMaskVtf = Path.Combine(materials, "reticles", "blank_shadow_mask.vtf");
+                Directory.CreateDirectory(Path.GetDirectoryName(blankMaskVtf)!);
+                CodMaterialConverter.WriteTransparentVtf(blankMaskVtf);
+                File.WriteAllText(Path.ChangeExtension(blankMaskVtf, ".vmt"), Cw25BlankShadowMaskVmt);
+            }
             if (!modelsOnly)
             {
                 RemoveOtherAttachmentBase(output, request.Target);
@@ -214,29 +337,39 @@ public static partial class QcProjectGenerator
         return new(qcs, luas, log);
     }
 
-    // Legacy packs wrote both bases. Match our file layout, mount header and model before removing the unselected base.
+    // Legacy / switched packs: match our file layout, mount header and model before removing unselected bases.
     private static void RemoveOtherAttachmentBase(string output, QcTarget target)
     {
-        var arc9 = target == QcTarget.MwBase;
-        var root = arc9 ? Path.Combine(output, "lua", "arc9") : Path.Combine(output, "lua", "weapons");
-        var folder = arc9 ? Path.Combine(root, "common", "attachments")
-            : Path.Combine(root, "mg_base", "modules", "attachmentss", "cod");
-        if (Directory.Exists(folder))
-            foreach (var file in Directory.GetFiles(folder, "att_cod_*.lua", SearchOption.AllDirectories))
-            {
-                var text = File.ReadAllText(file);
-                var model = $"models/{AttachmentPackModels}{Path.GetFileNameWithoutExtension(file)}.mdl";
-                var assignment = arc9 ? $"ATT.Model = \"{model}\"" : $"ATTACHMENT.Model = Model(\"{model}\")";
-                if (text.StartsWith("-- mount: ", StringComparison.Ordinal) && text.Contains(assignment, StringComparison.Ordinal)) File.Delete(file);
-            }
-        if (Directory.Exists(root))
+        var specs = new (QcTarget Base, string RootRel, string FolderRel, Func<string, string, bool> Match)[]
         {
-            foreach (var directory in Directory.GetDirectories(root, "*", SearchOption.AllDirectories).OrderByDescending(path => path.Length))
-                if (!Directory.EnumerateFileSystemEntries(directory).Any()) Directory.Delete(directory);
-            if (!Directory.EnumerateFileSystemEntries(root).Any()) Directory.Delete(root);
+            (QcTarget.MwBase, "lua/weapons", "lua/weapons/mg_base/modules/attachmentss/cod",
+                (text, model) => text.Contains($"ATTACHMENT.Model = Model(\"{model}\")", StringComparison.Ordinal)),
+            (QcTarget.Arc9, "lua/arc9", "lua/arc9/common/attachments",
+                (text, model) => text.Contains($"ATT.Model = \"{model}\"", StringComparison.Ordinal)),
+            (QcTarget.Cw25, "lua/cw", "lua/cw/shared/attachments",
+                (text, _) => text.Contains("CustomizableWeaponry:registerAttachment(", StringComparison.Ordinal)),
+        };
+        foreach (var (baseTarget, rootRel, folderRel, match) in specs)
+        {
+            if (baseTarget == target) continue;
+            var root = Path.Combine(output, rootRel.Replace('/', Path.DirectorySeparatorChar));
+            var folder = Path.Combine(output, folderRel.Replace('/', Path.DirectorySeparatorChar));
+            if (Directory.Exists(folder))
+                foreach (var file in Directory.GetFiles(folder, "att_cod_*.lua", SearchOption.AllDirectories))
+                {
+                    var text = File.ReadAllText(file);
+                    var model = $"models/{AttachmentPackModels}{Path.GetFileNameWithoutExtension(file)}.mdl";
+                    if (text.StartsWith("-- mount: ", StringComparison.Ordinal) && match(text, model)) File.Delete(file);
+                }
+            if (Directory.Exists(root))
+            {
+                foreach (var directory in Directory.GetDirectories(root, "*", SearchOption.AllDirectories).OrderByDescending(path => path.Length))
+                    if (!Directory.EnumerateFileSystemEntries(directory).Any()) Directory.Delete(directory);
+                if (!Directory.EnumerateFileSystemEntries(root).Any()) Directory.Delete(root);
+            }
         }
         var lens = Path.Combine(output, "materials", AttachmentPackMaterials, "arc9_lens_clear.vmt");
-        if (arc9 && File.Exists(lens) && File.ReadAllText(lens) == Arc9ClearLensVmt) File.Delete(lens);
+        if (target != QcTarget.Arc9 && File.Exists(lens) && File.ReadAllText(lens) == Arc9ClearLensVmt) File.Delete(lens);
     }
 
     private enum AttachmentMesh { Body, Lens, Hide, Drop }
@@ -246,13 +379,13 @@ public static partial class QcProjectGenerator
     {
         "tag_silencer" => "muzzles",
         "tag_grip_attach" or "tag_folding_grip" => "grips",
-        "tag_reflex" or "tag_holo" or "tag_hybrid" or "tag_acog_2" or "tag_scope" or "tag_thermal" => "sights",
+        "tag_reflex" or "tag_elo" or "tag_holo" or "tag_hybrid" or "tag_acog_2" or "tag_scope" or "tag_thermal" or "tag_phase" or "tag_smart" => "sights",
         _ => null,
     };
 
     /// <summary>
-    /// CoD splits a sight into the housing, the lens MW Base draws the reticle on (weighted to tag_lense) and the lens shape it
-    /// stencils out (tag_lense_hide). Reflections are CoD's screen-space mirrors and have no Source equivalent.
+    /// CoD splits a sight into the housing, the lens MW Base draws the reticle on (weighted to tag_lense / tag_glass_hip2) and the lens shape it
+    /// stencils out (tag_lense_hide / tag_glass_ads2). Reflections are CoD's screen-space mirrors and have no Source equivalent.
     /// </summary>
     private static (AttachmentMesh[] Parts, string[] Materials) AttachmentMeshes(string merged)
     {
@@ -266,10 +399,30 @@ public static partial class QcProjectGenerator
             materials[index] = mesh.Material?.Name ?? "";
             if (materials[index].Contains("reflection", StringComparison.OrdinalIgnoreCase)) { parts[index] = AttachmentMesh.Drop; continue; }
             var weighted = WeightedBoneNames(mesh, bones);
-            parts[index] = weighted.Contains("tag_lense_hide") ? AttachmentMesh.Hide
-                : weighted.Contains("tag_lense") ? AttachmentMesh.Lens : AttachmentMesh.Body;
+            parts[index] = weighted.Contains("tag_lense_hide") || weighted.Contains("tag_glass_ads2") || weighted.Contains("tag_glass_ads") ? AttachmentMesh.Hide
+                : weighted.Contains("tag_lense") || weighted.Contains("tag_glass_hip2") || weighted.Contains("tag_glass_hip") || weighted.Contains("tag_scope_stencil") ? AttachmentMesh.Lens
+                : AttachmentMesh.Body;
         }
         return (parts, materials);
+    }
+
+    private static HashSet<int> SelectCw25PipMeshes(string merged, HashSet<int> hide, HashSet<int> lens, string[] meshMaterials)
+    {
+        var selected = (hide.Count > 0 ? hide : lens).ToHashSet();
+        if (selected.Count <= 1) return selected;
+
+        var nonStencil = selected.Where(i => !meshMaterials[i].Equals("stencil_outline", StringComparison.OrdinalIgnoreCase)).ToHashSet();
+        if (nonStencil.Count > 0) selected = nonStencil;
+        if (selected.Count <= 1) return selected;
+
+        var model = CastReader.Load(merged).RootNodes.SelectMany(DescendantsAndSelf).OfType<ModelNode>().Single();
+        var bones = (model.Skeleton?.Bones ?? []).Select(bone => bone.Name ?? "").ToArray();
+        var primary = selected.Where(i =>
+        {
+            var w = WeightedBoneNames(model.Meshes[i], bones);
+            return !w.Contains("j_reddot") && !w.Contains("j_front_sight");
+        }).ToHashSet();
+        return primary.Count > 0 ? primary : selected;
     }
 
     /// <summary>Front-to-back extent (CAST units, along x) of the lens-hide meshes: a scope tube, or ~0 for a flat glass.</summary>
@@ -323,14 +476,15 @@ public static partial class QcProjectGenerator
     private static string AttachmentLine(string name, string bone) => $"$attachment \"{name}\" \"{bone}\" 0 0 0 rotate 0 0 0";
 
     private static string AttachmentQc(string className, string bodygroups, Skeleton skeleton, IReadOnlyList<string> attachments, string mesh,
-        bool hide = false)
+        bool hide = false, IEnumerable<string>? extraCdMaterials = null)
     {
-        var text = new StringBuilder("// CoD attachment: compiled standalone, bonemerged onto the MW Base viewmodel by bone name\n\n");
+        var text = new StringBuilder("// CoD attachment: compiled standalone, bonemerged onto the viewmodel by bone name\n\n");
         text.Append($"$modelname \"{AttachmentPackModels}{className}.mdl\"\n\n// Meshes\n\n").Append(bodygroups);
         text.Append("\n$surfaceprop \"weapon\"\n\n$contents \"solid\"\n\n$illumposition 0 0 0\n\n$mostlyopaque\n\n// Materials\n\n")
             .Append($"$cdmaterials \"{AttachmentPackModels}\"\n")
             // MW Base ships reticle_ui_stencil, stencil_outline and ads_scope_lens_1 there; they are not converted.
             .Append("$cdmaterials \"viper/mw/attachments/\"\n");
+        foreach (var dir in extraCdMaterials ?? []) text.Append($"$cdmaterials \"{dir}\"\n");
         text.Append("\n// Weapon Bones\n\n").Append(DefineBones(skeleton, null));
         // Unweighted tags (tag_lense, tag_reticle_attach…) must survive, or MW Base reads an unset matrix for them.
         text.Append("\n// Bonemerge targets\n\n").Append(Bonemerges(skeleton.Bones.Select(bone => bone.Name!).Order(StringComparer.Ordinal)));
@@ -345,11 +499,22 @@ public static partial class QcProjectGenerator
     // and the _hide model. Hybrids without tag_reticle_attach2 stay plain optics.
     private static (string Base, string Reticle, int Size, int? Parallax) AttachmentSight(string token)
     {
-        if (token.Contains("hybrid", StringComparison.Ordinal)) return ("att_hybrid_3x", "reticle_acog_default", 600, 600);
-        if (SniperSightTokens.Any(word => token.Contains(word, StringComparison.Ordinal))) return ("att_optic_10x", "reticle_vzscope_default", 750, 600);
-        if (token.Contains("fourx", StringComparison.Ordinal)) return ("att_optic_4x", "reticle_acog_default2", 700, 700);
-        if (token.Contains("twofivex", StringComparison.Ordinal)) return ("att_optic_2x", "reticle_holo_default", 1000, 800);
-        if (token.Contains("holo", StringComparison.Ordinal)) return ("att_sight_1x", "reticle_holo_default2", 400, null);
+        if (token.Contains("vr_rifle_scope", StringComparison.OrdinalIgnoreCase)) return ("att_sight_1x", "reticle_elo_default", 900, null);
+        if (token.Contains("phase", StringComparison.OrdinalIgnoreCase) || token.Contains("pellet", StringComparison.OrdinalIgnoreCase)) return ("att_sight_1x", "reticle_reflex_default2", 900, null);
+        if (token.Contains("therm", StringComparison.OrdinalIgnoreCase)) return ("att_optic_4x", "hud_reticle_thermal", 700, 650);
+        if (token.Contains("vmh", StringComparison.OrdinalIgnoreCase) || token.Contains("hybrid", StringComparison.OrdinalIgnoreCase)) return ("att_hybrid_3x", "hud_reticle_acog_d", 600, 600);
+        if (token.Contains("shotgun_sniper", StringComparison.OrdinalIgnoreCase) || token.Contains("longshot", StringComparison.OrdinalIgnoreCase)) return ("att_optic_4x", "hud_reticle_proteus", 700, 600);
+        if (token.Contains("m200", StringComparison.OrdinalIgnoreCase) || token.Contains("cheytac", StringComparison.OrdinalIgnoreCase)) return ("att_optic_10x", "hud_reticle_sniper_intervention", 750, 600);
+        if (token.Contains("kbs", StringComparison.OrdinalIgnoreCase)) return ("att_optic_10x", "hud_reticle_kbs_sniper_common", 750, 600);
+        if (token.Contains("m8", StringComparison.OrdinalIgnoreCase) && token.Contains("scope", StringComparison.OrdinalIgnoreCase)) return ("att_optic_4x", "hud_reticle_m8_sniper", 700, 600);
+        if (token.Contains("dbl50", StringComparison.OrdinalIgnoreCase) || token.Contains("ba50", StringComparison.OrdinalIgnoreCase)) return ("att_optic_10x", "hud_reticle_snpr_ba50cal", 750, 600);
+        if (token.Contains("udm45", StringComparison.OrdinalIgnoreCase) && token.Contains("scope", StringComparison.OrdinalIgnoreCase)) return ("att_optic_4x", "hud_reticle_udm45epic", 700, 600);
+        if (token.Contains("m1", StringComparison.OrdinalIgnoreCase) && token.Contains("scope", StringComparison.OrdinalIgnoreCase)) return ("att_optic_4x", "hud_reticle_sniper_intervention", 700, 600);
+        if (SniperSightTokens.Any(word => token.Contains(word, StringComparison.OrdinalIgnoreCase))) return ("att_optic_10x", "hud_reticle_sniper_intervention", 750, 600);
+        if (token.Contains("fourx", StringComparison.OrdinalIgnoreCase) || token.Contains("acog", StringComparison.OrdinalIgnoreCase) || token.Contains("scope", StringComparison.OrdinalIgnoreCase)) return ("att_optic_4x", "reticle_acog_default2", 700, 700);
+        if (token.Contains("twofivex", StringComparison.OrdinalIgnoreCase)) return ("att_optic_2x", "reticle_holo_default", 1000, 800);
+        if (token.Contains("holo", StringComparison.OrdinalIgnoreCase)) return ("att_sight_1x", "reticle_holo_default2", 400, null);
+        if (token.Contains("elo", StringComparison.OrdinalIgnoreCase)) return ("att_sight_1x", "reticle_elo_default", 900, null);
         return ("att_sight_1x", "reticle_reflex_default2", 950, null);
     }
 
@@ -518,6 +683,29 @@ public static partial class QcProjectGenerator
         return ("att_muzzle", "");
     }
 
+    private static string Cw25AttachmentName(string token, string category, Cod20Stats? cod)
+    {
+        if (cod?.Name(token) is { Length: > 0 } localized)
+            return localized.Replace("\\", "\\\\").Replace("\"", "\\\"");
+
+        var t = token.ToLowerInvariant();
+        if (t.StartsWith("reflex", StringComparison.Ordinal)) return "Reflex Sight";
+        if (t.Contains("elo", StringComparison.Ordinal)) return "ELO Sight";
+        if (t.Contains("acog", StringComparison.Ordinal)) return "Scout Optic";
+        if (t.Contains("vmh", StringComparison.Ordinal)) return "VMC Optic";
+        if (t.Contains("thermal", StringComparison.Ordinal)) return "Thermal Sight";
+        if (t.Contains("phase", StringComparison.Ordinal)) return "Trojan Sight";
+        if (t.Contains("pellet", StringComparison.Ordinal)) return "Smart Shot";
+        if (t.Contains("vr_rifle_scope", StringComparison.Ordinal)) return "X-Eon Sight";
+        if (t.Contains("m1_legendary_scope", StringComparison.Ordinal)) return "M1 Scope";
+        if (t.Contains("scope", StringComparison.Ordinal)) return "Marksman Scope";
+        if (category == "muzzles" && (t.Contains("suppressor", StringComparison.Ordinal) || t.Contains("silencer", StringComparison.Ordinal)))
+            return "Suppressor";
+        if (category == "grips" && t.Contains("grip", StringComparison.Ordinal))
+            return "Foregrip";
+        return AttachmentName(token, cod);
+    }
+
     /// <summary>CoD's display name ("Caucasus Reflex Sight") when the COD20 strings know it, else the token's words (JUP REFLEX02).</summary>
     private static string AttachmentName(string token, Cod20Stats? cod = null) =>
         cod?.Name(token)?.Replace("\\", "\\\\").Replace("\"", "\\\"")
@@ -532,10 +720,12 @@ public static partial class QcProjectGenerator
         || name.Equals("stencil_outline", StringComparison.OrdinalIgnoreCase)
         || name.Equals("ads_scope_lens_1", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Materials the PBR converter turns into phong VTFs; CoD lens glass gets the hand-written glass VMT instead.</summary>
+    /// <summary>Materials the PBR converter turns into phong VTFs; CoD lens/glass/internal-reticle meshes get clear no-draw glass VMT instead.</summary>
     private static bool ConvertedMaterial(string name) =>
-        !MwBaseAttachmentMaterial(name) && !name.StartsWith("att_lens_", StringComparison.OrdinalIgnoreCase)
-        && !name.Contains("_lens", StringComparison.OrdinalIgnoreCase) && !name.Contains("glass", StringComparison.OrdinalIgnoreCase);
+        !MwBaseAttachmentMaterial(name)
+        && !name.Contains("lens", StringComparison.OrdinalIgnoreCase)
+        && !name.Contains("glass", StringComparison.OrdinalIgnoreCase)
+        && !name.Contains("reticle", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>MW Base reticle materials that exist as VMTs under viper/mw/reticles.</summary>
     private static readonly HashSet<string> MwBaseReticles = new(StringComparer.OrdinalIgnoreCase)
@@ -587,18 +777,135 @@ public static partial class QcProjectGenerator
         var stem = Path.GetFileNameWithoutExtension(castPath);
         var token = AttachmentToken(stem).ToLowerInvariant();
         var exact = ViewModelAttachmentPrefix().Replace(LodSuffix().Replace(stem, ""), "").ToLowerInvariant();
-        var png = CodFolders.Find(CodFolders.WithNeighbours(iconDirectory, "icon_attachment"), new[] { exact, token, MountVariantSuffix().Replace(token, "") }
+        var candidates = new[] { exact, token, MountVariantSuffix().Replace(token, "") }
             .Distinct(StringComparer.Ordinal).SelectMany(name => CodFolders.WithoutGame(name) is var bare && bare != name ? new[] { bare, name } : [name])
             .SelectMany(name => new[] { "_000", "_v0", "" }.SelectMany(suffix => CodFolders.GamePrefixes.Select(game => $"{game}_icon_attachment_{name}{suffix}")
-                .Append($"icon_attachment_{name}{suffix}"))), ".png");
+                .Append($"icon_attachment_{name}{suffix}")))
+            .Concat(Iw7SlotIconCandidates(token))
+            .Distinct(StringComparer.Ordinal);
+        var png = CodFolders.Find(CodFolders.WithNeighbours(iconDirectory, "icon_attachment").Concat(CodFolders.WithNeighbours(iconDirectory, "images")),
+            candidates, ".png");
         if (png is null) return null;
+        return WriteUiIconMaterial(png, materialsRoot, materialPath);
+    }
+
+    private static IEnumerable<string> Iw7SlotIconCandidates(string token)
+    {
+        if (token.Contains("acog", StringComparison.OrdinalIgnoreCase)) yield return "attachment_icon_slot_acog";
+        if (token.Contains("elo", StringComparison.OrdinalIgnoreCase)) yield return "attachment_icon_slot_elosight";
+        if (token.Contains("reflex", StringComparison.OrdinalIgnoreCase)) yield return "attachment_icon_slot_reflex";
+        if (token.Contains("hybrid", StringComparison.OrdinalIgnoreCase) || token.Contains("vmh", StringComparison.OrdinalIgnoreCase)) yield return "attachment_icon_slot_vmh";
+        if (token.Contains("therm", StringComparison.OrdinalIgnoreCase)) yield return "attachment_icon_slot_thermal";
+        if (token.Contains("phase", StringComparison.OrdinalIgnoreCase) || token.Contains("trojan", StringComparison.OrdinalIgnoreCase)) yield return "attachment_icon_slot_trojan";
+        if (token.Contains("variable", StringComparison.OrdinalIgnoreCase) || token.Contains("vzscope", StringComparison.OrdinalIgnoreCase)) yield return "attachment_icon_slot_variablescope";
+        if (token.Contains("track", StringComparison.OrdinalIgnoreCase)) yield return "attachment_icon_slot_tracklechip";
+        if (token.Contains("grip", StringComparison.OrdinalIgnoreCase)) yield return "attachment_icon_slot_foregrip";
+        if (token.Contains("suppressor", StringComparison.OrdinalIgnoreCase) || token.Contains("silencer", StringComparison.OrdinalIgnoreCase))
+        {
+            yield return "attachment_icon_slot_supressor";
+            yield return "attachment_icon_slot_supressore";
+        }
+    }
+
+    internal static string WriteUiIconMaterial(string png, string materialsRoot, string materialPath)
+    {
         var vtf = Path.Combine(materialsRoot, materialPath.Replace('/', Path.DirectorySeparatorChar) + ".vtf");
         Directory.CreateDirectory(Path.GetDirectoryName(vtf)!);
-        CodMaterialConverter.WriteImageVtf(png, vtf, 256);
-        // Same shader keys as MW Base's own icons (viper/mw/attachments/icons/*).
+        CodMaterialConverter.WriteReticleVtf(png, vtf, 256);
         File.WriteAllText(Path.ChangeExtension(vtf, ".vmt"),
-            $"\"UnlitGeneric\"\n{{\n\t\"$basetexture\" \"{materialPath}\"\n\t\"$nolod\" 1\n\t\"$vertexalpha\" 1\n\t\"$vertexcolor\" 1\n\t\"$translucent\" \"1\"\n}}\n");
+            $"\"UnlitGeneric\"\n{{\n\t\"$basetexture\" \"{materialPath}\"\n\t\"$nolod\" 1\n\t\"$nomip\" 1\n\t\"$vertexalpha\" 1\n\t\"$vertexcolor\" 1\n\t\"$translucent\" 1\n}}\n");
         return materialPath;
+    }
+
+    internal static (string? SelectIcon, Dictionary<string, string> SlotIcons) Cw25Icons(
+        string iconDirectory, string weaponName, string codName, string? codStatsName, string materialsRoot, string weaponMaterialsPrefix, List<string> notes)
+    {
+        var slotIcons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (iconDirectory.Trim().Length == 0) return (null, slotIcons);
+        var folder = Path.TrimEndingDirectorySeparator(iconDirectory.Trim());
+        var roots = CodFolders.WithNeighbours(folder, "icon_weapon")
+            .Concat(CodFolders.WithNeighbours(folder, "icon_attachment"))
+            .Concat(CodFolders.WithNeighbours(folder, "images"))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        // Derive short weapon tokens (e.g. iw7_m4_mp -> m4, iw7_nv4 -> nv4) for render_weapon_slot_* and hud_icon_weapon_*.
+        var tokens = new List<string> { weaponName, codName };
+        if (!string.IsNullOrWhiteSpace(codStatsName))
+        {
+            var s = codStatsName.Trim();
+            tokens.Add(s);
+            var stripped = Regex.Replace(s, "^(iw7|iw8|iw9|jup|t8|t9)_|_mp$", "", RegexOptions.IgnoreCase);
+            if (stripped.Length > 0) tokens.Add(stripped);
+        }
+        foreach (var t in tokens.ToArray())
+        {
+            var bare = CodFolders.WithoutGame(t);
+            if (bare != t) tokens.Add(bare);
+        }
+        var uniqueTokens = tokens.Where(t => t.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+        var renderCandidates = uniqueTokens.SelectMany(n => new[]
+        {
+            $"render_weapon_slot_{n}_mp", $"render_weapon_slot_{n}", $"icon_weapon_{n}_mp", $"icon_weapon_{n}", $"hud_icon_weapon_{n}"
+        }).Distinct(StringComparer.OrdinalIgnoreCase);
+        var hudCandidates = uniqueTokens.SelectMany(n => new[]
+        {
+            $"hud_icon_weapon_{n}", $"render_weapon_slot_{n}_mp", $"icon_weapon_{n}_mp", $"icon_weapon_{n}"
+        }).Distinct(StringComparer.OrdinalIgnoreCase);
+
+        var renderPng = CodFolders.Find(roots, renderCandidates, ".png");
+        var hudPng = CodFolders.Find(roots, hudCandidates, ".png") ?? renderPng;
+        var cwId = "cw_" + MwBaseLua.Identifier(weaponName);
+        string? selectIconMat = null;
+
+        if (renderPng is not null)
+        {
+            var entityPng = Path.Combine(materialsRoot, "entities", cwId + ".png");
+            CodMaterialConverter.WriteIconPng(renderPng, entityPng, 512, 512);
+            notes.Add("CW 2.5 spawnmenu icon: " + Path.GetFileName(renderPng));
+        }
+        if (hudPng is not null)
+        {
+            selectIconMat = $"vgui/weaponicons/{cwId}";
+            var hudVtf = Path.Combine(materialsRoot, selectIconMat.Replace('/', Path.DirectorySeparatorChar) + ".vtf");
+            Directory.CreateDirectory(Path.GetDirectoryName(hudVtf)!);
+            CodMaterialConverter.WriteIconVtf(hudPng, hudVtf, 256, 128);
+            File.WriteAllText(Path.ChangeExtension(hudVtf, ".vmt"),
+                $"\"UnlitGeneric\"\n{{\n\t\"$basetexture\" \"{selectIconMat}\"\n\t\"$nolod\" 1\n\t\"$vertexalpha\" 1\n\t\"$vertexcolor\" 1\n\t\"$translucent\" 1\n}}\n");
+            notes.Add("CW 2.5 HUD/killicon: " + Path.GetFileName(hudPng));
+        }
+
+        var prefix = weaponMaterialsPrefix.TrimEnd('/') + "/icons";
+        (string Key, string[] Files)[] builtInSlots =
+        [
+            ("rail_cover", ["attachment_icon_slot_advanced", "attachment_icon_slot_stock"]),
+            ("laser", ["attachment_icon_slot_lasersight"]),
+            ("fmj", ["attachment_icon_slot_armorpiercing"]),
+            ("hollowpoint", ["attachment_icon_slot_highcaliber"]),
+            ("highcal", ["attachment_icon_slot_highcaliber"]),
+            ("reflect", ["attachment_icon_slot_ricochet"]),
+            ("dexterity", ["icon_perk_slot_dexterity"]),
+            ("quickdraw", ["attachment_icon_slot_quickdraw", "icon_perks_quickdraw"]),
+            ("extmag", ["attachment_icon_slot_extendedmags"]),
+            ("fusion", ["attachment_icon_slot_recharge", "attachment_icon_slot_extendedmags"]),
+            ("rifled", ["attachment_icon_slot_riflebarrel"]),
+            ("particleamp", ["attachment_icon_slot_particleboost", "attachment_icon_slot_riflebarrel"]),
+            ("stock", ["attachment_icon_slot_stock"]),
+            ("rof", ["attachment_icon_slot_overload", "attachment_icon_slot_automaticfire"]),
+            ("grip", ["attachment_icon_slot_foregrip"]),
+            ("cpu", ["attachment_icon_slot_ballisticcpu"]),
+            ("autofire", ["attachment_icon_slot_automaticfire"]),
+            ("overclock", ["icon_perk_slot_overclock", "attachment_icon_slot_overload"]),
+            ("marksman", ["icon_perk_slot_marksman"]),
+            ("akimbo", ["attachment_icon_slot_akimbo"]),
+        ];
+        foreach (var (key, files) in builtInSlots)
+        {
+            if (CodFolders.Find(roots, files, ".png") is { } slotPng)
+                slotIcons[key] = WriteUiIconMaterial(slotPng, materialsRoot, $"{prefix}/{key}");
+        }
+        return (selectIconMat, slotIcons);
     }
 
     /// <summary>
@@ -628,20 +935,60 @@ public static partial class QcProjectGenerator
         return written[preview] = $"{AttachmentPackMaterials}/reticles/{preview}";
     }
 
-    /// <summary>A reticle PNG from the saluki export when there is one, else the MW Base material for that name.</summary>
+    /// <summary>A reticle PNG from the saluki export when there is one, else a generated/MW Base reticle material for that name.</summary>
     private static string ReticleMaterial(MwAttachmentPackRequest request, string materials, Dictionary<string, string> written, string name, List<string> log)
     {
         if (written.TryGetValue(name, out var known)) return known;
-        var png = CodFolders.Find(CodFolders.WithNeighbours(request.ReticleDirectory, "reticle"), [name], ".png") ?? "";
+        var retDir = Path.TrimEndingDirectorySeparator(request.ReticleDirectory.Trim());
+        var png = "";
+        if (retDir.Length > 0)
+        {
+            var rawSibling = Path.GetDirectoryName(retDir) is { Length: > 0 } parent
+                ? Path.Combine(parent, "iw7_reticle_raw", "images")
+                : "";
+            var searchRoots = CodFolders.WithNeighbours(retDir, "reticle")
+                .Concat(CodFolders.WithNeighbours(retDir, "reticles"))
+                .Concat(rawSibling.Length > 0 && Directory.Exists(rawSibling) ? new[] { rawSibling } : [])
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+            var candidates = new List<string> { name };
+            if (name.Equals("hud_outlined_dot_reticle", StringComparison.OrdinalIgnoreCase))
+                candidates.Add("reticle_elo_default");
+            else if (name.StartsWith("hud_reticle_", StringComparison.OrdinalIgnoreCase))
+                candidates.Add("reticle_acog_default2");
+            png = CodFolders.Find(searchRoots, candidates, ".png") ?? "";
+        }
+
+        var isPipScopeReticle = request.Target == QcTarget.Cw25
+            && (name.Contains("acog", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("scope", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("thermal", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("sniper", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("snpr", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("m8", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("udm", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("proteus", StringComparison.OrdinalIgnoreCase));
+
         string path;
         if (png.Length > 0 && File.Exists(png))
         {
             var vtf = Path.Combine(materials, "reticles", name + ".vtf");
             Directory.CreateDirectory(Path.GetDirectoryName(vtf)!);
-            CodMaterialConverter.WriteImageVtf(png, vtf, request.MaterialMaxSize);
+            CodMaterialConverter.WriteReticleVtf(png, vtf, request.MaterialMaxSize, padToSquare: isPipScopeReticle);
+            var additiveLine = isPipScopeReticle ? "" : "\t\"$additive\"\t\"1\"\n";
             File.WriteAllText(Path.ChangeExtension(vtf, ".vmt"),
-                $"\"UnlitGeneric\"\n{{\n\t\"$basetexture\"\t\"{AttachmentPackMaterials}/reticles/{name}\"\n\t\"$translucent\"\t\"1\"\n\t\"$additive\"\t\"1\"\n\t\"$ignorez\"\t\"1\"\n}}\n");
+                $"\"UnlitGeneric\"\n{{\n\t\"$basetexture\"\t\"{AttachmentPackMaterials}/reticles/{name}\"\n\t\"$translucent\"\t\"1\"\n{additiveLine}\t\"$vertexcolor\"\t\"1\"\n\t\"$vertexalpha\"\t\"1\"\n\t\"$nolod\"\t\"1\"\n\t\"$nomip\"\t\"1\"\n\t\"$ignorez\"\t\"1\"\n}}\n");
             path = $"{AttachmentPackMaterials}/reticles/{name}";
+        }
+        else if (request.Target == QcTarget.Cw25)
+        {
+            var vtf = Path.Combine(materials, "reticles", name + ".vtf");
+            Directory.CreateDirectory(Path.GetDirectoryName(vtf)!);
+            CodMaterialConverter.WriteFallbackReticleVtf(vtf, isPipScopeReticle);
+            var additiveLine = isPipScopeReticle ? "" : "\t\"$additive\"\t\"1\"\n";
+            File.WriteAllText(Path.ChangeExtension(vtf, ".vmt"),
+                $"\"UnlitGeneric\"\n{{\n\t\"$basetexture\"\t\"{AttachmentPackMaterials}/reticles/{name}\"\n\t\"$translucent\"\t\"1\"\n{additiveLine}\t\"$vertexcolor\"\t\"1\"\n\t\"$vertexalpha\"\t\"1\"\n\t\"$nolod\"\t\"1\"\n\t\"$nomip\"\t\"1\"\n\t\"$ignorez\"\t\"1\"\n}}\n");
+            path = $"{AttachmentPackMaterials}/reticles/{name}";
+            log.Add($"-- reticle {name}: no PNG in the reticle folder, generated procedural fallback {path}");
         }
         else
         {
@@ -783,9 +1130,546 @@ public static partial class QcProjectGenerator
         }
         """;
 
-    [GeneratedRegex("^(att_)?vm_", RegexOptions.IgnoreCase)] private static partial Regex ViewModelAttachmentPrefix();
+    // CW 2.5 Reflex lens mesh sits in front of the projected reticle: hide it with $no_draw (like CW2 glass.vmt) so the sight window stays clear.
+    private const string Cw25ClearLensVmt = """
+        "VertexLitGeneric"
+        {
+        	"$basetexture"	"vgui/white"
+        	"$no_draw"	"1"
+        	"$nodraw"	"1"
+        }
+        """;
+
+    private const string Cw25InvisibleStencilVmt = """
+        "VertexLitGeneric"
+        {
+        	"$basetexture"	"vgui/white"
+        	"$no_draw"	"1"
+        	"$nodraw"	"1"
+        }
+        """;
+
+    private const string Cw25DigitalLensIdleVmt = """
+        "VertexLitGeneric"
+        {
+        	"$basetexture"	"vgui/white"
+        	"$bumpmap"	"dev/flat_normal"
+        	"$color2"	"[0.14 0.16 0.17]"
+        	"$phong"	"1"
+        	"$phongboost"	"3.5"
+        	"$phongexponent"	"42"
+        	"$phongfresnelranges"	"[0.25 0.65 1.0]"
+        	"$envmap"	"cw2/shared/envmaps/specularity_75"
+        	"$envmaptint"	"[0.55 0.62 0.68]"
+        	"$envmapfresnel"	"1"
+        }
+        """;
+
+    private const string Cw25BlankShadowMaskVmt = """
+        "UnlitGeneric"
+        {
+        	"$basetexture"	"cod_attachments/reticles/blank_shadow_mask"
+        	"$translucent"	"1"
+        	"$vertexcolor"	"1"
+        	"$vertexalpha"	"1"
+        	"$nolod"	"1"
+        	"$nomip"	"1"
+        }
+        """;
+
+    [GeneratedRegex("^(att_)?(viewmodel_|vm_)", RegexOptions.IgnoreCase)] private static partial Regex ViewModelAttachmentPrefix();
+    [GeneratedRegex("^(attachment_|weapon_)", RegexOptions.IgnoreCase)] private static partial Regex Iw7AttachmentPrefix();
+    [GeneratedRegex("_vm(_camo)?$", RegexOptions.IgnoreCase)] private static partial Regex Iw7ViewModelSuffix();
+    [GeneratedRegex("_vm(_camo)?$", RegexOptions.IgnoreCase)] private static partial Regex Iw7AttachmentSuffix();
     [GeneratedRegex("_(v\\d+|\\d{3})$")] private static partial Regex AttachmentTokenSuffix();
     [GeneratedRegex("^ads_scope_lens")] private static partial Regex ScopeLensMaterial();
     [GeneratedRegex("_(tall|pstl)$")] private static partial Regex MountVariantSuffix();
     [GeneratedRegex("^ATTACHMENT\\.Name = .*\n", RegexOptions.Multiline)] private static partial Regex IconLine();
+
+    internal static string Cw25AimKey(string className) =>
+        "Cod" + string.Concat(className["att_cod_".Length..].Split('_', StringSplitOptions.RemoveEmptyEntries)
+            .Select(w => char.ToUpperInvariant(w[0]) + w[1..]));
+
+    private static string InsertCw25Icon(string lua, string? icon) => icon is null
+        ? lua
+        : lua.Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace("if CLIENT then\n", $"if CLIENT then\n    att.displayIcon = surface.GetTextureID(\"{icon}\")\n", StringComparison.Ordinal);
+
+    private static IReadOnlyList<System.Numerics.Vector3> ExtractLensAperture(string merged, HashSet<int> indices,
+        System.Numerics.Vector3? nearPoint = null, float maxDist = float.MaxValue)
+    {
+        if (indices.Count == 0) return [];
+        var model = CastReader.Load(merged).RootNodes.SelectMany(DescendantsAndSelf).OfType<ModelNode>().Single();
+        var pts = indices.Where(i => i < model.Meshes.Length)
+            .SelectMany(i => model.Meshes[i].VertexPositionBuffer.Values)
+            .Select(p => p * Inches)
+            .Where(p => nearPoint is not { } np || System.Numerics.Vector3.Distance(p, np) <= maxDist)
+            .ToArray();
+        if (pts.Length < 3) return [];
+        float minX = pts.Min(p => p.X), maxX = pts.Max(p => p.X);
+        float minY = pts.Min(p => p.Y), maxY = pts.Max(p => p.Y);
+        float minZ = pts.Min(p => p.Z), maxZ = pts.Max(p => p.Z);
+        float cx = (minX + maxX) * 0.5f, cy = (minY + maxY) * 0.5f, cz = (minZ + maxZ) * 0.5f;
+        float ry = MathF.Max(0.05f, (maxY - minY) * 0.5f), rz = MathF.Max(0.05f, (maxZ - minZ) * 0.5f);
+        var center = new System.Numerics.Vector3(cx, cy, cz);
+        var tris = new List<System.Numerics.Vector3>();
+        const int Segments = 16;
+        for (var i = 0; i < Segments; i++)
+        {
+            var a0 = MathF.PI * 2 * i / Segments;
+            var a1 = MathF.PI * 2 * (i + 1) / Segments;
+            tris.Add(center);
+            tris.Add(new(cx, cy + MathF.Cos(a0) * ry, cz + MathF.Sin(a0) * rz));
+            tris.Add(new(cx, cy + MathF.Cos(a1) * ry, cz + MathF.Sin(a1) * rz));
+        }
+        return tris;
+    }
+
+    private static (System.Numerics.Vector3 Center, System.Numerics.Vector3 UAxis, System.Numerics.Vector3 VAxis)? ExtractPipScopeLens(
+        string merged, HashSet<int> indices, Func<System.Numerics.Vector3, System.Numerics.Vector3>? transform = null)
+    {
+        if (indices.Count == 0) return null;
+        var model = CastReader.Load(merged).RootNodes.SelectMany(DescendantsAndSelf).OfType<ModelNode>().Single();
+        var pts = indices.Where(i => i < model.Meshes.Length)
+            .SelectMany(i => model.Meshes[i].VertexPositionBuffer.Values)
+            .Select(p => transform is not null ? transform(p * Inches) : p * Inches).ToArray();
+        if (pts.Length < 3) return null;
+        // Ocular lens faces rearwards (-X); take the rear half/max extent in YZ at min-X plane if tube-shaped, else centroid.
+        float minX = pts.Min(p => p.X), maxX = pts.Max(p => p.X);
+        var ocularPts = (maxX - minX) > 0.5f ? pts.Where(p => p.X <= minX + 0.25f).ToArray() : pts;
+        if (ocularPts.Length < 3) ocularPts = pts;
+        var center = new System.Numerics.Vector3(
+            ocularPts.Average(p => p.X),
+            (ocularPts.Min(p => p.Y) + ocularPts.Max(p => p.Y)) * 0.5f,
+            (ocularPts.Min(p => p.Z) + ocularPts.Max(p => p.Z)) * 0.5f);
+        var ry = MathF.Max(0.1f, (ocularPts.Max(p => p.Y) - ocularPts.Min(p => p.Y)) * 0.5f);
+        var rz = MathF.Max(0.1f, (ocularPts.Max(p => p.Z) - ocularPts.Min(p => p.Z)) * 0.5f);
+        var r = MathF.Max(ry, rz);
+        return (center, new System.Numerics.Vector3(0, r, 0), new System.Numerics.Vector3(0, 0, r));
+    }
+
+    private static string Cw25SightLua(string mount, string className, string token, string display, string baseClass, string reticle,
+        System.Numerics.Vector3 eyeLocal, IReadOnlyList<System.Numerics.Vector3> aperture,
+        (System.Numerics.Vector3 Center, System.Numerics.Vector3 UAxis, System.Numerics.Vector3 VAxis)? pip,
+        (System.Numerics.Vector3 Pos, float RollDeg, string Reticle, IReadOnlyList<System.Numerics.Vector3> Aperture)? backup = null,
+        string? vmh1xReticle = null)
+    {
+        static string N(float value) => (value + 0f).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+        static string V(System.Numerics.Vector3 v) => $"Vector({N(v.X)}, {N(v.Y)}, {N(v.Z)})";
+        var aimKey = Cw25AimKey(className);
+        var isVmh = vmh1xReticle is not null && pip is not null;
+        var optic = pip is not null;
+        var isElo = token.Contains("elo", StringComparison.OrdinalIgnoreCase);
+        var isPhase = token.Contains("phase", StringComparison.OrdinalIgnoreCase) || token.Contains("pellet", StringComparison.OrdinalIgnoreCase);
+        var isVr = token.Contains("vr_rifle_scope", StringComparison.OrdinalIgnoreCase);
+        var fov = baseClass switch { "att_optic_10x" => 4, "att_optic_4x" => 10, "att_hybrid_3x" => 16, "att_optic_2x" => 16, _ => 10 };
+        var sb = new StringBuilder();
+        sb.AppendLine($"-- mount: {mount}")
+            .AppendLine($"-- reticle: {N(eyeLocal.X)} {N(eyeLocal.Y)} {N(eyeLocal.Z)}")
+            .AppendLine($"-- aimkey: {aimKey}");
+        if (backup is { } bk)
+            sb.AppendLine($"-- backup: {N(bk.Pos.X)} {N(bk.Pos.Y)} {N(bk.Pos.Z)} {N(bk.RollDeg)}");
+        sb.AppendLine("local att = {}")
+            .AppendLine($"att.name = \"{className}\"")
+            .AppendLine($"att.displayName = \"{MwBaseLua.LuaString(display)}\"")
+            .AppendLine($"att.displayNameShort = \"{MwBaseLua.LuaString(Cw25Lua.ShortName(display))}\"")
+            .AppendLine($"att.aimPos = {{\"{aimKey}Pos\", \"{aimKey}Ang\"}}")
+            .AppendLine($"att.FOVModifier = {(isVmh ? 15 : optic ? 17 : 15)}")
+            .AppendLine("att.isSight = true")
+            .AppendLine("att.SpeedDec = 1");
+        if (!optic || isVmh)
+        {
+            sb.AppendLine("att.colorType = CustomizableWeaponry.colorableParts.COLOR_TYPE_SIGHT");
+            if (aperture.Count > 0)
+            {
+                sb.AppendLine("att.stencilAperture = {")
+                    .AppendLine(string.Join(",\n", aperture.Select(v => "    " + V(v))))
+                    .AppendLine("}");
+            }
+        }
+        sb.AppendLine("if CLIENT then");
+        if (!optic)
+        {
+            // Authentic COD13 reticle-to-aperture ratio at 100u collimation plane (measured from lens aperture & PNG active fraction).
+            var retSize = isElo ? "1.85" : isPhase ? "1.8" : isVr ? "2.0" : "1.9";
+            sb.AppendLine($"    att.reticle = \"{reticle}\"")
+                .AppendLine($"    att._reticleSize = {retSize}");
+            if (isElo)
+            {
+                sb.AppendLine("    local eloDefaultColor = Color(255, 160, 45, 255)")
+                    .AppendLine("    function att:drawReticle()")
+                    .AppendLine("        local sc = self.SightColors and self.SightColors[att.name]")
+                    .AppendLine("        local parts = CustomizableWeaponry.colorableParts")
+                    .AppendLine("        local def = parts and parts.defaultColors and parts.defaultColors[att.colorType]")
+                    .AppendLine("        if sc and sc == def then")
+                    .AppendLine("            local saved = sc.color")
+                    .AppendLine("            sc.color = eloDefaultColor")
+                    .AppendLine($"            self:drawSimpleReticle(att, self.{aimKey}Pos, self.{aimKey}Ang, 1)")
+                    .AppendLine("            sc.color = saved")
+                    .AppendLine("        else")
+                    .AppendLine($"            self:drawSimpleReticle(att, self.{aimKey}Pos, self.{aimKey}Ang, 1)")
+                    .AppendLine("        end")
+                    .AppendLine("    end");
+            }
+            else
+            {
+                sb.AppendLine("    function att:drawReticle()")
+                    .AppendLine($"        self:drawSimpleReticle(att, self.{aimKey}Pos, self.{aimKey}Ang, 1)")
+                    .AppendLine("    end");
+            }
+        }
+        else if (isVmh)
+        {
+            var (c, u, v) = pip!.Value;
+            sb.AppendLine("    att.description = {")
+                .AppendLine("        [1] = {t = \"Integrated 1x-2x flip-up magnifier optic.\", c = CustomizableWeaponry.textColors.POSITIVE},")
+                .AppendLine("        [2] = {t = \"Press [E] while aiming to toggle 1x / 2x zoom.\", c = CustomizableWeaponry.textColors.POSITIVE}")
+                .AppendLine("    }")
+                .AppendLine($"    att.reticle = \"{vmh1xReticle}\"")
+                .AppendLine("    att._reticleSize = 1.9")
+                .AppendLine("    CustomizableWeaponry.pipScopeLenses = CustomizableWeaponry.pipScopeLenses or {}")
+                .AppendLine($"    CustomizableWeaponry.pipScopeLenses[\"models/{AttachmentPackModels}{className}.mdl\"] = {{")
+                .AppendLine($"        bone = \"{mount}\",")
+                .AppendLine($"        center = {V(c)},")
+                .AppendLine($"        uAxis = {V(u)},")
+                .AppendLine($"        vAxis = {V(v)},")
+                .AppendLine("    }")
+                .AppendLine($"    local reticle2x = surface.GetTextureID(\"{reticle}\")")
+                .AppendLine($"    local blankMask = surface.GetTextureID(\"{AttachmentPackMaterials}/reticles/blank_shadow_mask\")")
+                .AppendLine("    att.newTelescopicsFOV = true")
+                .AppendLine("    att.shadowMaskConfig = {")
+                .AppendLine("        textureID = blankMask,")
+                .AppendLine("        w = 768, h = 768, wOff = 2048, hOff = 2048,")
+                .AppendLine("        maxOffset = 0, maskMaxStrength = 0, maxZoom = 0,")
+                .AppendLine("        posX = 1, posY = 1, flipAngles = false")
+                .AppendLine("    }")
+                .AppendLine("    -- Exact IW7 j_flip_magnifier keyframe curves (degrees from -90 deg folded 1x bind pose to 0 deg upright 2x).")
+                .AppendLine("    local flipOnKeys  = {0, 0, 4.3, 15.1, 30.8, 48.2, 65.5, 80.2, 90, 90}")
+                .AppendLine("    local flipOffKeys = {90, 83.4, 66.3, 43.6, 19.7, 0, 7.0, 6.2, 4.2, 2.0, 0}")
+                .AppendLine("    local function sampleCurve(keys, frac)")
+                .AppendLine("        local n = #keys")
+                .AppendLine("        local pos = math.Clamp(frac, 0, 1) * (n - 1) + 1")
+                .AppendLine("        local i0 = math.floor(pos)")
+                .AppendLine("        local i1 = math.min(i0 + 1, n)")
+                .AppendLine("        return Lerp(pos - i0, keys[i0], keys[i1])")
+                .AppendLine("    end")
+                .AppendLine("    local scopeRT = {")
+                .AppendLine("        fov = 16,")
+                .AppendLine("        aimPos = att.aimPos[1],")
+                .AppendLine("        shadowMaskConfig = att.shadowMaskConfig,")
+                .AppendLine("        drawReticle = function(wep, size)")
+                .AppendLine("            local alpha = math.Clamp(((wep._vmhZoomFrac or 0) - 0.35) / 0.45, 0, 1) * 255")
+                .AppendLine("            local rSize = size * 0.52")
+                .AppendLine("            local ox = (size - rSize) * 0.5")
+                .AppendLine("            local oy = (size - rSize) * 0.5 - size * 0.045")
+                .AppendLine("            surface.SetDrawColor(255, 255, 255, alpha)")
+                .AppendLine("            surface.SetTexture(reticle2x)")
+                .AppendLine("            surface.DrawTexturedRect(ox, oy, rSize, rSize)")
+                .AppendLine("        end")
+                .AppendLine("    }")
+                .AppendLine("    function att:drawReticle()")
+                .AppendLine("        if (self._vmhZoomFrac or 0) >= 0.45 then return end")
+                .AppendLine($"        self:drawSimpleReticle(att, self.{aimKey}Pos, self.{aimKey}Ang, 1)")
+                .AppendLine("    end")
+                .AppendLine("    function att:drawRenderTarget()")
+                .AppendLine("        local owner = self:GetOwner()")
+                .AppendLine("        local isAiming = self.dt and self.dt.State == CW_AIMING")
+                .AppendLine("        local useDown = IsValid(owner) and owner:KeyDown(IN_USE)")
+                .AppendLine("        if isAiming and useDown and not self._vmhUseHeld and not (self.isReloading and self:isReloading()) then")
+                .AppendLine("            self._vmhZoomed = not self._vmhZoomed")
+                .AppendLine("            self._vmhAnimStart = UnPredictedCurTime()")
+                .AppendLine("            self._vmhAnimTo2x = self._vmhZoomed")
+                .AppendLine("            self:EmitSound(\"CW_TAKEAIM\", 60, self._vmhZoomed and 115 or 95)")
+                .AppendLine("        end")
+                .AppendLine("        self._vmhUseHeld = useDown")
+                .AppendLine("        local target = self._vmhZoomed and 1 or 0")
+                .AppendLine("        local dt = FrameTime()")
+                .AppendLine("        local cur = self._vmhZoomFrac or 0")
+                .AppendLine("        local rate = self._vmhZoomed and (1 / 0.34) or (1 / 0.28)")
+                .AppendLine("        cur = math.Approach(cur, target, dt * rate)")
+                .AppendLine("        self._vmhZoomFrac = cur")
+                .AppendLine("        local smoothT = cur * cur * (3 - 2 * cur)")
+                .AppendLine("        -- Smooth 1x <-> 2x magnification & sensitivity transition")
+                .AppendLine("        scopeRT.fov = Lerp(smoothT, 34, 16)")
+                .AppendLine("        self.AimViewModelFOV = Lerp(smoothT, 52, 46)")
+                .AppendLine("        self.OverrideAimMouseSens = smoothT > 0.05 and Lerp(smoothT, 0.95, 0.55) or nil")
+                .AppendLine("        self.SimpleTelescopicsFOV = Lerp(smoothT, 34, 18)")
+                .AppendLine("        self.BlurOnAim = smoothT > 0.5")
+                .AppendLine("        -- Drive j_flip_magnifier along the authentic IW7 flip curve")
+                .AppendLine("        local vmModels = self.AttachmentModelsVM")
+                .AppendLine("        local data = vmModels and vmModels[att.name]")
+                .AppendLine("        local ent = data and data.ent")
+                .AppendLine("        local aimingMain = self:canSeeThroughTelescopics(att.aimPos[1])")
+                .AppendLine("        local showPip = aimingMain and cur >= 0.35")
+                .AppendLine("        if IsValid(ent) then")
+                .AppendLine("            if ent._vmhFlipBone == nil then")
+                .AppendLine("                ent._vmhFlipBone = ent:LookupBone(\"j_flip_magnifier\") or false")
+                .AppendLine("            end")
+                .AppendLine("            if ent._vmhFlipBone ~= false then")
+                .AppendLine("                local deg")
+                .AppendLine("                if self._vmhAnimStart then")
+                .AppendLine("                    local dur = self._vmhAnimTo2x and 0.44 or 0.37")
+                .AppendLine("                    local af = (UnPredictedCurTime() - self._vmhAnimStart) / dur")
+                .AppendLine("                    deg = sampleCurve(self._vmhAnimTo2x and flipOnKeys or flipOffKeys, af)")
+                .AppendLine("                    if af >= 1 then self._vmhAnimStart = nil end")
+                .AppendLine("                else")
+                .AppendLine("                    deg = self._vmhZoomed and 90 or 0")
+                .AppendLine("                end")
+                .AppendLine("                ent:ManipulateBoneAngles(ent._vmhFlipBone, Angle(deg, 0, 0))")
+                .AppendLine("            end")
+                .AppendLine("            if ent._rtSubMat == nil then")
+                .AppendLine("                ent._rtSubMat = false")
+                .AppendLine("                for idx, matName in ipairs(ent:GetMaterials()) do")
+                .AppendLine("                    if string.sub(matName, -3) == \"/rt\" or matName == \"rt\" then")
+                .AppendLine("                        ent._rtSubMat = idx - 1")
+                .AppendLine("                        break")
+                .AppendLine("                    end")
+                .AppendLine("                end")
+                .AppendLine("            end")
+                .AppendLine("            if ent._rtSubMat ~= false then")
+                .AppendLine("                local wantIdle = not showPip")
+                .AppendLine("                if ent._rtIdleActive ~= wantIdle then")
+                .AppendLine("                    ent._rtIdleActive = wantIdle")
+                .AppendLine($"                    ent:SetSubMaterial(ent._rtSubMat, wantIdle and \"{AttachmentPackMaterials}/digital_lens_idle\" or \"\")")
+                .AppendLine("                end")
+                .AppendLine("            end")
+                .AppendLine("        end")
+                .AppendLine("        if not showPip then return end")
+                .AppendLine("        self:renderTelescopicsRT(scopeRT)")
+                .AppendLine("    end");
+        }
+        else
+        {
+            var (c, u, v) = pip!.Value;
+            // Per-reticle authentic COD13 scale & vertical centering inside the PiP lens RT.
+            var (retScale, retYShift) = reticle switch
+            {
+                var r when r.Contains("kbs_sniper", StringComparison.OrdinalIgnoreCase) => (1.0f, 0.156f),
+                var r when r.Contains("acog_default", StringComparison.OrdinalIgnoreCase) => (0.75f, 0f),
+                var r when r.Contains("acog_d", StringComparison.OrdinalIgnoreCase) => (0.55f, -0.045f),
+                var r when r.Contains("m8_sniper", StringComparison.OrdinalIgnoreCase) => (1.04f, 0f),
+                _ => (1.0f, 0f),
+            };
+            if (backup is { } bk2)
+            {
+                sb.AppendLine("    att.description = {")
+                    .AppendLine("        [1] = {t = \"Provides magnified digital optic.\", c = CustomizableWeaponry.textColors.POSITIVE},")
+                    .AppendLine("        [2] = {t = \"Has right-side backup sight. Hold USE while aiming to toggle.\", c = CustomizableWeaponry.textColors.POSITIVE}")
+                    .AppendLine("    }");
+                if (bk2.Aperture.Count > 0)
+                {
+                    sb.AppendLine($"    local backupRetMat = Material(\"{bk2.Reticle}\")")
+                        .AppendLine("    local backupStencilMat = CreateMaterial(\"cw25_canted_stencil_\" .. att.name, \"UnlitGeneric\", {[\"$basetexture\"] = \"color/white\", [\"$model\"] = \"1\"})")
+                        .AppendLine("    local backupTris = {")
+                        .AppendLine(string.Join(",\n", bk2.Aperture.Select(pt => "        " + V(pt))))
+                        .AppendLine("    }")
+                        .AppendLine("    local backupWhite = Color(255, 255, 255, 255)")
+                        .AppendLine("    local backupMatrix = Matrix()")
+                        .AppendLine("    function att:drawReticle()")
+                        .AppendLine("        if not (self.isUsingBackupSights and self:isUsingBackupSights()) then return end")
+                        .AppendLine("        if not self:isReticleActive() or self:isReloading() then return end")
+                        .AppendLine("        local state = self.dt and self.dt.State")
+                        .AppendLine("        if state == CW_CUSTOMIZE or state == CW_HOLSTER_START then return end")
+                        .AppendLine("        local vm = self.CW_VM")
+                        .AppendLine("        local data = self.AttachmentModelsVM and self.AttachmentModelsVM[att.name]")
+                        .AppendLine("        local ent = data and data.ent")
+                        .AppendLine("        local bk = self.BackupSights and self.BackupSights[att.name]")
+                        .AppendLine("        if not (IsValid(vm) and IsValid(ent) and bk) then return end")
+                        .AppendLine("        local ang = vm:GetAngles()")
+                        .AppendLine("        local zero = bk[2]")
+                        .AppendLine("        if zero then")
+                        .AppendLine("            ang:RotateAroundAxis(ang:Forward(), -zero.z)")
+                        .AppendLine("            ang:RotateAroundAxis(ang:Up(), -zero.y)")
+                        .AppendLine("            ang:RotateAroundAxis(ang:Right(), -zero.x)")
+                        .AppendLine("        end")
+                        .AppendLine("        local p = EyePos() + ang:Forward() * 100")
+                        .AppendLine("        local r = ang:Right() * 0.65")
+                        .AppendLine("        local up = ang:Up() * 0.65")
+                        .AppendLine("        render.SetStencilWriteMask(0xFF)")
+                        .AppendLine("        render.SetStencilTestMask(0xFF)")
+                        .AppendLine("        render.SetStencilReferenceValue(1)")
+                        .AppendLine("        render.SetStencilCompareFunction(STENCIL_ALWAYS)")
+                        .AppendLine("        render.SetStencilPassOperation(STENCIL_REPLACE)")
+                        .AppendLine("        render.SetStencilFailOperation(STENCIL_KEEP)")
+                        .AppendLine("        render.SetStencilZFailOperation(STENCIL_KEEP)")
+                        .AppendLine("        render.ClearStencil()")
+                        .AppendLine("        render.SetStencilEnable(true)")
+                        .AppendLine("        render.OverrideColorWriteEnable(true, false)")
+                        .AppendLine("        render.OverrideAlphaWriteEnable(true, false)")
+                        .AppendLine("        render.SetMaterial(backupStencilMat)")
+                        .AppendLine("        backupMatrix:Identity()")
+                        .AppendLine("        backupMatrix:Translate(ent:GetPos())")
+                        .AppendLine("        backupMatrix:Rotate(ent:GetAngles())")
+                        .AppendLine("        cam.PushModelMatrix(backupMatrix)")
+                        .AppendLine("            mesh.Begin(MATERIAL_TRIANGLES, #backupTris / 3)")
+                        .AppendLine("            for i = 1, #backupTris do mesh.Position(backupTris[i]) mesh.AdvanceVertex() end")
+                        .AppendLine("            mesh.End()")
+                        .AppendLine("        cam.PopModelMatrix()")
+                        .AppendLine("        render.OverrideAlphaWriteEnable(false, false)")
+                        .AppendLine("        render.OverrideColorWriteEnable(false, false)")
+                        .AppendLine("        render.SetStencilCompareFunction(STENCIL_EQUAL)")
+                        .AppendLine("        render.SetStencilPassOperation(STENCIL_KEEP)")
+                        .AppendLine("        cam.IgnoreZ(true)")
+                        .AppendLine("            render.SetMaterial(backupRetMat)")
+                        .AppendLine("            render.DrawQuad(p - r + up, p + r + up, p + r - up, p - r - up, backupWhite)")
+                        .AppendLine("            render.DrawQuad(p - r + up, p + r + up, p + r - up, p - r - up, backupWhite)")
+                        .AppendLine("        cam.IgnoreZ(false)")
+                        .AppendLine("        render.SetStencilEnable(false)")
+                        .AppendLine("    end");
+                }
+            }
+            sb.AppendLine("    CustomizableWeaponry.pipScopeLenses = CustomizableWeaponry.pipScopeLenses or {}")
+                .AppendLine($"    CustomizableWeaponry.pipScopeLenses[\"models/{AttachmentPackModels}{className}.mdl\"] = {{")
+                .AppendLine($"        bone = \"{mount}\",")
+                .AppendLine($"        center = {V(c)},")
+                .AppendLine($"        uAxis = {V(u)},")
+                .AppendLine($"        vAxis = {V(v)},")
+                .AppendLine("    }")
+                .AppendLine($"    local reticle = surface.GetTextureID(\"{reticle}\")")
+                .AppendLine($"    local blankMask = surface.GetTextureID(\"{AttachmentPackMaterials}/reticles/blank_shadow_mask\")")
+                .AppendLine("    att.newTelescopicsFOV = true")
+                .AppendLine("    att.shadowMaskConfig = {")
+                .AppendLine("        textureID = blankMask,")
+                .AppendLine("        w = 768, h = 768, wOff = 2048, hOff = 2048,")
+                .AppendLine("        maxOffset = 0, maskMaxStrength = 0, maxZoom = 0,")
+                .AppendLine("        posX = 1, posY = 1, flipAngles = false")
+                .AppendLine("    }")
+                .AppendLine("    local scopeRT = {")
+                .AppendLine($"        fov = {fov},")
+                .AppendLine("        aimPos = att.aimPos[1],")
+                .AppendLine("        shadowMaskConfig = att.shadowMaskConfig,")
+                .AppendLine("        drawReticle = function(wep, size)")
+                .AppendLine("            surface.SetDrawColor(255, 255, 255, 255)")
+                .AppendLine("            surface.SetTexture(reticle)");
+            if (MathF.Abs(retScale - 1f) < 0.001f && MathF.Abs(retYShift) < 0.001f)
+            {
+                sb.AppendLine("            surface.DrawTexturedRect(0, 0, size, size)");
+            }
+            else
+            {
+                sb.AppendLine($"            local rs = size * {N(retScale)}")
+                    .AppendLine($"            local ox = (size - rs) * 0.5")
+                    .AppendLine($"            local oy = (size - rs) * 0.5 + size * {N(retYShift)}")
+                    .AppendLine("            surface.DrawTexturedRect(ox, oy, rs, rs)");
+            }
+            sb.AppendLine("        end")
+                .AppendLine("    }")
+                .AppendLine("    function att:drawRenderTarget()")
+                .AppendLine("        local aimingMain = self:canSeeThroughTelescopics(att.aimPos[1])")
+                .AppendLine("        local vmModels = self.AttachmentModelsVM")
+                .AppendLine("        local data = vmModels and vmModels[att.name]")
+                .AppendLine("        local ent = data and data.ent")
+                .AppendLine("        if IsValid(ent) then")
+                .AppendLine("            if ent._rtSubMat == nil then")
+                .AppendLine("                ent._rtSubMat = false")
+                .AppendLine("                for idx, matName in ipairs(ent:GetMaterials()) do")
+                .AppendLine("                    if string.sub(matName, -3) == \"/rt\" or matName == \"rt\" then")
+                .AppendLine("                        ent._rtSubMat = idx - 1")
+                .AppendLine("                        break")
+                .AppendLine("                    end")
+                .AppendLine("                end")
+                .AppendLine("            end")
+                .AppendLine("            if ent._rtSubMat ~= false then")
+                .AppendLine("                local wantIdle = not aimingMain")
+                .AppendLine("                if ent._rtIdleActive ~= wantIdle then")
+                .AppendLine("                    ent._rtIdleActive = wantIdle")
+                .AppendLine($"                    ent:SetSubMaterial(ent._rtSubMat, wantIdle and \"{AttachmentPackMaterials}/digital_lens_idle\" or \"\")")
+                .AppendLine("                end")
+                .AppendLine("            end")
+                .AppendLine("        end")
+                .AppendLine("        if not aimingMain then return end")
+                .AppendLine("        self:renderTelescopicsRT(scopeRT)")
+                .AppendLine("    end");
+        }
+        sb.AppendLine("end");
+        if (isVmh)
+        {
+            sb.AppendLine("function att:attachFunc()")
+                .AppendLine("    self._vmhZoomed = false")
+                .AppendLine("    self._vmhZoomFrac = 0")
+                .AppendLine("    self._vmhAnimStart = nil")
+                .AppendLine("    self.OverrideAimMouseSens = nil")
+                .AppendLine("    self.SimpleTelescopicsFOV = 34")
+                .AppendLine("    self.AimViewModelFOV = 52")
+                .AppendLine("    self.BlurOnAim = false")
+                .AppendLine("end")
+                .AppendLine("function att:detachFunc()")
+                .AppendLine("    local data = CLIENT and self.AttachmentModelsVM and self.AttachmentModelsVM[att.name]")
+                .AppendLine("    if data and IsValid(data.ent) then")
+                .AppendLine("        if data.ent._rtSubMat then")
+                .AppendLine("            data.ent:SetSubMaterial(data.ent._rtSubMat, \"\")")
+                .AppendLine("            data.ent._rtIdleActive = nil")
+                .AppendLine("        end")
+                .AppendLine("        if data.ent._vmhFlipBone then")
+                .AppendLine("            data.ent:ManipulateBoneAngles(data.ent._vmhFlipBone, Angle(0, 0, 0))")
+                .AppendLine("        end")
+                .AppendLine("    end")
+                .AppendLine("    self._vmhZoomed = false")
+                .AppendLine("    self._vmhZoomFrac = 0")
+                .AppendLine("    self._vmhAnimStart = nil")
+                .AppendLine("    self.OverrideAimMouseSens = nil")
+                .AppendLine("    self.SimpleTelescopicsFOV = nil")
+                .AppendLine("    self.AimViewModelFOV = self.AimViewModelFOV_Orig")
+                .AppendLine("    self.BlurOnAim = false")
+                .AppendLine("end");
+        }
+        else if (optic)
+        {
+            sb.AppendLine("function att:attachFunc()")
+                .AppendLine("    self.OverrideAimMouseSens = 0.35")
+                .AppendLine($"    self.SimpleTelescopicsFOV = {fov + 2}")
+                .AppendLine("    self.AimViewModelFOV = 48")
+                .AppendLine("    self.BlurOnAim = true")
+                .AppendLine("end")
+                .AppendLine("function att:detachFunc()")
+                .AppendLine("    local data = CLIENT and self.AttachmentModelsVM and self.AttachmentModelsVM[att.name]")
+                .AppendLine("    if data and IsValid(data.ent) and data.ent._rtSubMat then")
+                .AppendLine("        data.ent:SetSubMaterial(data.ent._rtSubMat, \"\")")
+                .AppendLine("        data.ent._rtIdleActive = nil")
+                .AppendLine("    end")
+                .AppendLine("    self.OverrideAimMouseSens = nil")
+                .AppendLine("    self.SimpleTelescopicsFOV = nil")
+                .AppendLine("    self.AimViewModelFOV = self.AimViewModelFOV_Orig")
+                .AppendLine("    self.BlurOnAim = false")
+                .AppendLine("end");
+        }
+        sb.AppendLine("CustomizableWeaponry:registerAttachment(att)");
+        return sb.ToString();
+    }
+
+    private static string Cw25AttachmentLua(string mount, string className, string token, string category, string display,
+        IReadOnlyDictionary<string, float>? mods)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"-- mount: {mount}")
+            .AppendLine("local att = {}")
+            .AppendLine($"att.name = \"{className}\"")
+            .AppendLine($"att.displayName = \"{MwBaseLua.LuaString(display)}\"")
+            .AppendLine($"att.displayNameShort = \"{MwBaseLua.LuaString(Cw25Lua.ShortName(display))}\"");
+        var isSilencer = category == "muzzles" && (token.Contains("silencer", StringComparison.OrdinalIgnoreCase) || token.Contains("sup", StringComparison.OrdinalIgnoreCase));
+        if (isSilencer) sb.AppendLine("att.isSuppressor = true");
+        var statBlock = Cw25Lua.StatModifiersBlock(mods);
+        if (statBlock.Length == 0)
+        {
+            statBlock = category == "muzzles"
+                ? (isSilencer ? "{RecoilMult = -0.15, DamageMult = -0.05}" : "{RecoilMult = -0.1, HipSpreadMult = -0.08}")
+                : "{RecoilMult = -0.12, VelocitySensitivityMult = -0.1}";
+        }
+        sb.AppendLine($"att.statModifiers = {statBlock}");
+        sb.AppendLine("if CLIENT then")
+            .AppendLine("end");
+        if (isSilencer)
+        {
+            sb.AppendLine("function att:attachFunc()")
+                .AppendLine("    self:updateSoundTo(self.FireSoundSuppressed, CustomizableWeaponry.sounds.SUPPRESSED)")
+                .AppendLine("    self.dt.Suppressed = true")
+                .AppendLine("end")
+                .AppendLine("function att:detachFunc()")
+                .AppendLine("    self:restoreSound()")
+                .AppendLine("    self.dt.Suppressed = false")
+                .AppendLine("end");
+        }
+        sb.AppendLine("CustomizableWeaponry:registerAttachment(att)");
+        return sb.ToString();
+    }
 }
