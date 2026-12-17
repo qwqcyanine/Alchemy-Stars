@@ -1834,6 +1834,7 @@ public static partial class QcProjectGenerator
         bool splitSights)
     {
         var standalone = weapon with { ParentBoneTag = "" };
+        SetIronSightSubtrees(Plan([hands, weapon]).Skeleton);
         // Resolve full descendant subtrees of tag_sight_on / tag_sight_off / tag_rail on the weapon skeleton so
         // child sight bones (tag_scope_offset, j_sight_swivel, j_rear_sights, j_backironsight*, tag_glass_hip/ads,
         // tag_rail, j_rail_rot) are cleanly split per-triangle out of the receiver even when sharing a Cast MeshNode.
@@ -2058,14 +2059,37 @@ public static partial class QcProjectGenerator
         return set;
     }
 
+    // Bones parented under tag_sight_on/off in the weapon being written (tag_scope_offset on the KBAR-32, j_sight_swivel on the
+    // Titan scope, tag_glass_hip/ads of built-in holo glass, the RPR Evo flip screen...). CoD hides the whole subtree when an
+    // optic is fitted; matching only the tag names left those meshes in the receiver, visible through every optic.
+    [ThreadStatic] private static HashSet<string>? sightOnSubtree;
+    [ThreadStatic] private static HashSet<string>? sightOffSubtree;
+
+    private static void SetIronSightSubtrees(Skeleton skeleton)
+    {
+        HashSet<string> Under(HashSet<string> roots)
+        {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var bone in skeleton.Bones)
+                for (var cur = bone; cur is not null; cur = cur.Parent)
+                    if (cur.Name is { } n && roots.Contains(n)) { set.Add(bone.Name!); break; }
+            return set;
+        }
+        sightOnSubtree = Under(new(["tag_sight_on", "tag_sight_on2"], StringComparer.OrdinalIgnoreCase));
+        sightOffSubtree = Under(new(["tag_sight_off", "tag_sight_off2"], StringComparer.OrdinalIgnoreCase));
+    }
+
+    private static bool OnBone(string bone) => IronSightOnBones.Contains(bone) || sightOnSubtree?.Contains(bone) == true;
+    private static bool OffBone(string bone) => IronSightOffBones.Contains(bone) || sightOffSubtree?.Contains(bone) == true;
+
     private static bool IsIronSightOn(IReadOnlySet<string> weightedBones) =>
-        weightedBones.Count > 0 && weightedBones.All(IronSightOnBones.Contains);
+        weightedBones.Count > 0 && weightedBones.All(OnBone);
 
     private static bool IsIronSightOff(IReadOnlySet<string> weightedBones) =>
-        weightedBones.Count > 0 && weightedBones.All(IronSightOffBones.Contains);
+        weightedBones.Count > 0 && weightedBones.All(OffBone);
 
     private static bool IsIronSight(IReadOnlySet<string> weightedBones) =>
-        weightedBones.Count > 0 && weightedBones.All(bone => IronSightOnBones.Contains(bone) || IronSightOffBones.Contains(bone));
+        weightedBones.Count > 0 && weightedBones.All(bone => OnBone(bone) || OffBone(bone));
 
     // CoD laser rail cover: a receiver mesh weighted only to tag_laser_show, drawn when CoD fits a laser.
     private static bool IsLaserRail(IReadOnlySet<string> weightedBones) =>
