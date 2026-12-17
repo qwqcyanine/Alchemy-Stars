@@ -62,6 +62,7 @@ public static partial class QcProjectGenerator
     {
         if (request.Target is not (QcTarget.MwBase or QcTarget.Arc9 or QcTarget.Cw25)) throw new ArgumentOutOfRangeException(nameof(request.Target));
         CodFolders.Reset();
+        if (!modelsOnly) ReticleNativeSide.Clear();
         // Trimmed: a folder picker's trailing separator would break the stale-injector cleanup paths.
         var output = Path.TrimEndingDirectorySeparator(Path.GetFullPath(request.OutputDirectory));
         var stats = Cod20Stats.Load(request.StatsFile);

@@ -162,11 +162,18 @@ public static partial class CodFireSound
         void AddToken(string t)
         {
             if (string.IsNullOrWhiteSpace(t)) return;
-            candidates.Add(t);
-            candidates.Add(t.Replace("_", ""));
-            if (t.StartsWith("kb_", StringComparison.OrdinalIgnoreCase)) candidates.Add(t[3..]);
-            else if (t.StartsWith("kb", StringComparison.OrdinalIgnoreCase) && t.Length > 4) candidates.Add(t[2..]);
-            if (t.StartsWith("iw7_", StringComparison.OrdinalIgnoreCase)) candidates.Add(t[4..]);
+            void AddOne(string s)
+            {
+                if (string.IsNullOrWhiteSpace(s)) return;
+                candidates.Add(s);
+                candidates.Add(s.Replace("_", ""));
+                if (s.EndsWith("c", StringComparison.OrdinalIgnoreCase) && s.Length > 3)
+                    candidates.Add(s[..^1]);
+            }
+            AddOne(t);
+            if (t.StartsWith("kb_", StringComparison.OrdinalIgnoreCase)) AddOne(t[3..]);
+            else if (t.StartsWith("kb", StringComparison.OrdinalIgnoreCase) && t.Length > 4) AddOne(t[2..]);
+            if (t.StartsWith("iw7_", StringComparison.OrdinalIgnoreCase)) AddOne(t[4..]);
         }
         AddToken(codToken);
         AddToken(weaponName);
@@ -174,6 +181,8 @@ public static partial class CodFireSound
         var wavs = Directory.GetFiles(soundDirectory, "*.wav", SearchOption.AllDirectories);
         static bool HasAny(string name, params string[] parts) =>
             parts.Any(part => name.Contains(part, StringComparison.OrdinalIgnoreCase));
+        static bool StartsWithAny(string name, params string[] prefixes) =>
+            prefixes.Any(prefix => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
 
         (string[] Shots, string[] Mech, string[] Lyr, string[] Suppressed) MatchToken(string w, bool allowNpc)
         {
@@ -183,43 +192,48 @@ public static partial class CodFireSound
                 || (!allowNpc && n.Contains("_npc", StringComparison.OrdinalIgnoreCase));
 
             var shots = wavs.Where(p => Path.GetFileNameWithoutExtension(p) is var n
-                    && (n.StartsWith($"weap_{w}_fire", StringComparison.OrdinalIgnoreCase)
-                        || n.StartsWith($"{w}_fire", StringComparison.OrdinalIgnoreCase))
+                    && StartsWithAny(n, $"weap_{w}_fire", $"weap_{w}_plr_fire", $"wpn_{w}_fire", $"wpn_{w}_plr_fire", $"{w}_fire", $"{w}_plr_fire")
                     && !DisallowShot(n))
                 .Order(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (shots.Length == 0)
+            {
+                shots = wavs.Where(p => Path.GetFileNameWithoutExtension(p) is var n
+                        && StartsWithAny(n, $"weap_{w}_slst", $"{w}_slst")
+                        && !DisallowShot(n))
+                    .Order(StringComparer.OrdinalIgnoreCase).ToArray();
+            }
+            if (shots.Length == 0)
+            {
+                shots = wavs.Where(p => Path.GetFileNameWithoutExtension(p) is var n
+                        && StartsWithAny(n, $"weap_{w}_slmn", $"{w}_slmn")
+                        && !DisallowShot(n))
+                    .Order(StringComparer.OrdinalIgnoreCase).ToArray();
+            }
             if (shots.Length == 0) return ([], [], [], []);
 
             var mech = wavs.Where(p => Path.GetFileNameWithoutExtension(p) is var n
-                    && (n.StartsWith($"weap_{w}_mech", StringComparison.OrdinalIgnoreCase)
-                        || n.StartsWith($"weap_{w}_fire_plr_mech", StringComparison.OrdinalIgnoreCase)
-                        || n.StartsWith($"weap_{w}_fire_mech", StringComparison.OrdinalIgnoreCase)
-                        || n.StartsWith($"weap_{w}_fire_npc_mech", StringComparison.OrdinalIgnoreCase)
-                        || n.StartsWith($"{w}_mech", StringComparison.OrdinalIgnoreCase)
-                        || n.StartsWith($"{w}_fire_plr_mech", StringComparison.OrdinalIgnoreCase)
-                        || n.StartsWith($"{w}_fire_mech", StringComparison.OrdinalIgnoreCase)
-                        || n.StartsWith($"{w}_fire_npc_mech", StringComparison.OrdinalIgnoreCase))
+                    && StartsWithAny(n,
+                        $"weap_{w}_mech", $"weap_{w}_plr_mech", $"weap_{w}_fire_plr_mech", $"weap_{w}_plr_fire_mech", $"weap_{w}_fire_mech", $"weap_{w}_fire_npc_mech",
+                        $"wpn_{w}_mech", $"wpn_{w}_fire_plr_mech", $"wpn_{w}_fire_mech",
+                        $"{w}_mech", $"{w}_plr_mech", $"{w}_fire_plr_mech", $"{w}_plr_fire_mech", $"{w}_fire_mech", $"{w}_fire_npc_mech")
                     && !DisallowLayer(n))
                 .Order(StringComparer.OrdinalIgnoreCase).ToArray();
 
             var lyr = wavs.Where(p => Path.GetFileNameWithoutExtension(p) is var n
-                    && (n.StartsWith($"weap_{w}_lyr", StringComparison.OrdinalIgnoreCase)
-                        || n.StartsWith($"weap_{w}_fire_plr_chg", StringComparison.OrdinalIgnoreCase)
-                        || n.StartsWith($"weap_{w}_fire_plr_transient", StringComparison.OrdinalIgnoreCase)
-                        || n.StartsWith($"weap_{w}_fire_chg", StringComparison.OrdinalIgnoreCase)
-                        || n.StartsWith($"{w}_lyr", StringComparison.OrdinalIgnoreCase)
-                        || n.StartsWith($"{w}_fire_plr_chg", StringComparison.OrdinalIgnoreCase)
-                        || n.StartsWith($"{w}_fire_plr_transient", StringComparison.OrdinalIgnoreCase)
-                        || n.StartsWith($"{w}_fire_chg", StringComparison.OrdinalIgnoreCase))
+                    && StartsWithAny(n,
+                        $"weap_{w}_lyr", $"weap_{w}_plr_fire_lyr", $"weap_{w}_fire_plr_lyr", $"weap_{w}_fire_lyr",
+                        $"weap_{w}_fire_plr_chg", $"weap_{w}_fire_plr_transient", $"weap_{w}_fire_chg",
+                        $"wpn_{w}_lyr", $"wpn_{w}_plr_fire_lyr", $"wpn_{w}_fire_plr_transient",
+                        $"{w}_lyr", $"{w}_plr_fire_lyr", $"{w}_fire_plr_lyr", $"{w}_fire_lyr",
+                        $"{w}_fire_plr_chg", $"{w}_fire_plr_transient", $"{w}_fire_chg")
                     && !DisallowLayer(n))
                 .Order(StringComparer.OrdinalIgnoreCase).ToArray();
 
             var sup = wavs.Where(p => Path.GetFileNameWithoutExtension(p) is var n
-                    && (n.StartsWith($"weap_{w}sup_fire", StringComparison.OrdinalIgnoreCase)
-                        || n.StartsWith($"weap_{w}_sup_plr_fire", StringComparison.OrdinalIgnoreCase)
-                        || n.StartsWith($"weap_{w}_sup_fire", StringComparison.OrdinalIgnoreCase)
-                        || n.StartsWith($"{w}sup_fire", StringComparison.OrdinalIgnoreCase)
-                        || n.StartsWith($"{w}_sup_plr_fire", StringComparison.OrdinalIgnoreCase)
-                        || n.StartsWith($"{w}_sup_fire", StringComparison.OrdinalIgnoreCase))
+                    && StartsWithAny(n,
+                        $"weap_{w}sup_fire", $"weap_{w}_sup_plr_fire", $"weap_{w}_plr_sup_fire", $"weap_{w}_sup_fire",
+                        $"wpn_{w}sup_fire", $"wpn_{w}_sup_plr_fire", $"wpn_{w}_sup_fire",
+                        $"{w}sup_fire", $"{w}_sup_plr_fire", $"{w}_plr_sup_fire", $"{w}_sup_fire")
                     && !HasAny(n, "_mech", "_chg", "_lfe", "_meddist", "_fardist")
                     && (allowNpc || !n.Contains("_npc", StringComparison.OrdinalIgnoreCase)))
                 .Order(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -381,6 +395,6 @@ public static partial class CodFireSound
     [GeneratedRegex(@"^(?:viewmodel_|[vw]m_)?(iw7_[a-z0-9]+?)(?:_rec|_base|_\d+|_LOD\d+)*$|^weapon_([a-z0-9_]+?)_(?:vm|wm|camo)(?:_fallback|_camo|_\d+|_LOD\d+)*$", RegexOptions.IgnoreCase)]
     private static partial Regex Iw7WeaponToken();
 
-    [GeneratedRegex(@"^(?:weap_)?([a-z0-9]+)_fire", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?:weap_|wpn_)?([a-z0-9_]+?)_(?:(?:plr_)?fire|slst|slmn)(?:_|$)", RegexOptions.IgnoreCase)]
     private static partial Regex Iw7FireStemToken();
 }

@@ -1834,11 +1834,13 @@ public static partial class QcProjectGenerator
         bool splitSights)
     {
         var standalone = weapon with { ParentBoneTag = "" };
-        SetIronSightSubtrees(Plan([hands, weapon]).Skeleton);
         // Resolve full descendant subtrees of tag_sight_on / tag_sight_off / tag_rail on the weapon skeleton so
         // child sight bones (tag_scope_offset, j_sight_swivel, j_rear_sights, j_backironsight*, tag_glass_hip/ads,
         // tag_rail, j_rail_rot) are cleanly split per-triangle out of the receiver even when sharing a Cast MeshNode.
         var weaponPlan = Plan([hands, weapon]);
+        SetIronSightSubtrees(weaponPlan.Skeleton);
+        try
+        {
         var sightOnBones = SubtreeBones(weaponPlan.Skeleton, IronSightOnBones);
         var sightOffBones = SubtreeBones(weaponPlan.Skeleton, IronSightOffBones);
         var allSightBones = new HashSet<string>(sightOnBones, StringComparer.OrdinalIgnoreCase);
@@ -1978,6 +1980,12 @@ public static partial class QcProjectGenerator
         }
         var worldPlan = Plan(new[] { standalone }.Concat(groups.Select(group => group[0].Part)));
         return (view.ToString(), world.ToString(), worldPlan);
+        }
+        finally
+        {
+            sightOnSubtree = null;
+            sightOffSubtree = null;
+        }
     }
 
     /// <summary>CAST bind pose as $definebone (inches, QAngle pitch=eulerY yaw=eulerZ roll=eulerX); an optional parent receives the root.</summary>

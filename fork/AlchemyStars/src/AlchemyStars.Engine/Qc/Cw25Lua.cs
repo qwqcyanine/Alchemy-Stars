@@ -676,6 +676,169 @@ public static partial class Cw25Lua
                 end
             end)
         end
+
+        -- Shared projectile entity for IW7 launchers (Spartan SA3 rocket, P-LAW plasma bolt, Howitzer 40mm, Venom-X bio pod).
+        do
+            local ENT = {}
+            ENT.Type = "anim"
+            ENT.Base = "base_anim"
+            ENT.PrintName = "IW7 Launcher Projectile"
+            ENT.Spawnable = false
+
+            if SERVER then
+                function ENT:Initialize()
+                    local kind = self.ProjKind or "rocket"
+                    if kind == "rocket" then
+                        self:SetModel("models/weapons/w_missile_closed.mdl")
+                    elseif kind == "plasma" then
+                        self:SetModel("models/Combine_Helicopter/helicopter_bomb01.mdl")
+                        self:SetModelScale(0.2, 0)
+                        self:SetRenderMode(RENDERMODE_TRANSADD)
+                        self:SetColor(Color(90, 220, 255, 255))
+                    else
+                        self:SetModel("models/Items/AR2_Grenade.mdl")
+                        if kind == "bio" then
+                            self:SetColor(Color(110, 255, 80, 255))
+                        end
+                    end
+
+                    self:PhysicsInitSphere(3, "metal")
+                    self:SetMoveType(MOVETYPE_VPHYSICS)
+                    self:SetSolid(SOLID_VPHYSICS)
+                    self:SetCollisionGroup(COLLISION_GROUP_PROJECTILE)
+
+                    local phys = self:GetPhysicsObject()
+                    if IsValid(phys) then
+                        phys:Wake()
+                        phys:SetMass(2)
+                        phys:EnableDrag(false)
+                        phys:EnableGravity(kind == "grenade" or kind == "bio")
+                    end
+
+                    if kind == "plasma" then
+                        util.SpriteTrail(self, 0, Color(80, 210, 255, 220), true, 12, 0, 0.3, 0.08, "trails/laser")
+                    elseif kind == "bio" then
+                        util.SpriteTrail(self, 0, Color(110, 255, 70, 220), true, 10, 0, 0.35, 0.08, "trails/plasma")
+                    else
+                        util.SpriteTrail(self, 0, Color(200, 200, 200, 170), false, 8, 22, 0.45, 0.06, "trails/smoke")
+                    end
+
+                    self.DieTime = CurTime() + 8
+                end
+
+                function ENT:Detonate(hitPos, hitNormal)
+                    if self._detonated then return end
+                    self._detonated = true
+
+                    local pos = hitPos or self:GetPos()
+                    local norm = hitNormal or Vector(0, 0, 1)
+                    local attacker = IsValid(self.Attacker) and self.Attacker or self
+                    local dmg = self.BlastDamage or 190
+                    local radius = self.BlastRadius or 230
+                    local kind = self.ProjKind or "rocket"
+
+                    local fx = EffectData()
+                    fx:SetOrigin(pos)
+                    fx:SetNormal(norm)
+                    fx:SetScale(1)
+                    if kind == "plasma" then
+                        util.Effect("cball_explode", fx, true, true)
+                        util.Effect("HelicopterMegaBomb", fx, true, true)
+                    elseif kind == "bio" then
+                        util.Effect("AntlionGib", fx, true, true)
+                    end
+                    util.Effect("Explosion", fx, true, true)
+
+                    local dmgInfo = DamageInfo()
+                    dmgInfo:SetAttacker(attacker)
+                    dmgInfo:SetInflictor(IsValid(self.Inflictor) and self.Inflictor or self)
+                    dmgInfo:SetDamage(dmg)
+                    local dtype = DMG_BLAST
+                    if kind == "plasma" then dtype = bit.bor(DMG_BLAST, DMG_ENERGYBEAM)
+                    elseif kind == "bio" then dtype = bit.bor(DMG_BLAST, DMG_ACID) end
+                    dmgInfo:SetDamageType(dtype)
+                    util.BlastDamageInfo(dmgInfo, pos, radius)
+                    util.ScreenShake(pos, 8, 120, 0.55, radius * 2.5)
+                    self:Remove()
+                end
+
+                function ENT:PhysicsCollide(data)
+                    if self._detonated then return end
+                    local hit = data.HitEntity
+                    local hitActor = IsValid(hit) and (hit:IsPlayer() or hit:IsNPC() or hit:IsNextBot())
+                    if self.ProjKind == "bio" and not hitActor and not self._fuseArmed then
+                        self._fuseArmed = true
+                        self.FuseTime = CurTime() + 0.45
+                        self:EmitSound("Weapon_SMG1.Special1", 75, 130)
+                        return
+                    end
+                    self._pendingPos = data.HitPos
+                    self._pendingNorm = -data.HitNormal
+                    self.FuseTime = 0
+                end
+
+                function ENT:Think()
+                    if self._detonated then return end
+                    local now = CurTime()
+                    if self.FuseTime and now >= self.FuseTime then
+                        self:Detonate(self._pendingPos, self._pendingNorm)
+                        return
+                    end
+                    if self.DieTime and now >= self.DieTime then
+                        self:Detonate()
+                        return
+                    end
+                    if (self.ProjKind == "rocket" or self.ProjKind == "plasma") and self.LaunchVel then
+                        local phys = self:GetPhysicsObject()
+                        if IsValid(phys) then phys:SetVelocity(self.LaunchVel) end
+                    end
+                    self:NextThink(now)
+                    return true
+                end
+            end
+
+            scripted_ents.Register(ENT, "cw_cod_iw7_proj")
+        end
+
+        if SERVER then
+            function CodIW7SpawnProjectile(wep, kind, blastDmg, blastRadius, cone)
+                if not IsValid(wep) then return end
+                local owner = wep:GetOwner()
+                if not IsValid(owner) then return end
+
+                local eyePos = owner:GetShootPos()
+                local aimAng = owner:EyeAngles()
+                local spread = math.Clamp(cone or 0, 0, 0.12)
+                if spread > 0 then
+                    aimAng:RotateAroundAxis(aimAng:Right(), math.Rand(-spread, spread) * 25)
+                    aimAng:RotateAroundAxis(aimAng:Up(), math.Rand(-spread, spread) * 25)
+                end
+                local dir = aimAng:Forward()
+                local desiredPos = eyePos + dir * 20 + aimAng:Right() * 4 - aimAng:Up() * 3
+                local tr = util.TraceLine({start = eyePos, endpos = desiredPos, filter = owner, mask = MASK_SOLID})
+                local spawnPos = tr.Hit and (eyePos + dir * 4) or desiredPos
+
+                local proj = ents.Create("cw_cod_iw7_proj")
+                if not IsValid(proj) then return end
+                proj.ProjKind = kind or "rocket"
+                proj.Attacker = owner
+                proj.Inflictor = wep
+                proj.BlastDamage = blastDmg or 190
+                proj.BlastRadius = blastRadius or 230
+                proj:SetPos(spawnPos)
+                proj:SetAngles(dir:Angle())
+                proj:SetOwner(owner)
+                proj:Spawn()
+                proj:Activate()
+
+                local speed = kind == "plasma" and 3200 or (kind == "rocket" and 2650 or (kind == "bio" and 1850 or 2050))
+                proj.LaunchVel = dir * speed
+                local phys = proj:GetPhysicsObject()
+                if IsValid(phys) then
+                    phys:SetVelocity(proj.LaunchVel)
+                end
+            end
+        end
         """;
 
     private static string SharedLua(Cw25Weapon weapon, string className, int? defaultMag,
@@ -684,9 +847,15 @@ public static partial class Cw25Lua
     {
         var ammo = AmmoType(weapon);
         var weapClass = weapon.CodStats?.WeapClass ?? "";
-        var isShotgun = ammo == "12 Gauge" || weapClass == "spread" || weapon.Name.Contains("_sh_", StringComparison.OrdinalIgnoreCase);
-        var isPistol = weapClass == "pistol" || weapon.Name.Contains("_pi_", StringComparison.OrdinalIgnoreCase) || weapon.Name.Contains("pistol", StringComparison.OrdinalIgnoreCase);
-        var isSniper = weapClass == "sniper" || weapon.Name.Contains("_sn_", StringComparison.OrdinalIgnoreCase);
+        var isLauncher = weapClass is "rocketlauncher" or "grenade" || weapon.Name.Contains("_la_", StringComparison.OrdinalIgnoreCase);
+        var isRocketLauncher = weapClass == "rocketlauncher" || weapon.Name.Contains("_la_", StringComparison.OrdinalIgnoreCase);
+        var isPlasmaLauncher = isLauncher && weapon.Name.Contains("chargeshot", StringComparison.OrdinalIgnoreCase);
+        var isBioLauncher = isLauncher && weapon.Name.Contains("venomx", StringComparison.OrdinalIgnoreCase);
+        var launcherKind = isPlasmaLauncher ? "plasma" : isBioLauncher ? "bio" : weapClass == "grenade" ? "grenade" : "rocket";
+        var blastRadius = launcherKind switch { "rocket" => 250, "plasma" => 235, "bio" => 220, _ => 225 };
+        var isShotgun = !isLauncher && (ammo == "12 Gauge" || weapClass == "spread" || weapon.Name.Contains("_sh_", StringComparison.OrdinalIgnoreCase));
+        var isPistol = !isLauncher && (weapClass == "pistol" || weapon.Name.Contains("_pi_", StringComparison.OrdinalIgnoreCase) || weapon.Name.Contains("pistol", StringComparison.OrdinalIgnoreCase));
+        var isSniper = !isLauncher && (weapClass == "sniper" || weapon.Name.Contains("_sn_", StringComparison.OrdinalIgnoreCase));
         var isEnergy = IsEnergy(weapon);
         var rawPrintName = weapon.PrintName.Length > 0 ? weapon.PrintName
             : weapon.CodStats?.DisplayName is { Length: > 0 } dn && !dn.StartsWith("WEAPON_", StringComparison.OrdinalIgnoreCase) ? dn
@@ -695,18 +864,22 @@ public static partial class Cw25Lua
         var category = MwBaseLua.LuaString(weapon.Category.Length > 0 ? weapon.Category : "CW 2.5 - Generated");
         var subCategory = MwBaseLua.LuaString(SubCategory(weapon));
 
-        var rpm = weapon.CodStats?.Rpm is > 0 ? weapon.CodStats.Rpm : (isShotgun ? 85 : isSniper ? 55 : isPistol ? 400 : 750);
+        var rpm = weapon.CodStats?.Rpm is > 0 ? weapon.CodStats.Rpm : (isLauncher ? 60 : isShotgun ? 85 : isSniper ? 55 : isPistol ? 400 : 750);
         var fireDelay = 60f / rpm;
-        var damage = weapon.CodStats?.Damage.FirstOrDefault(d => d > 0) is > 0 and var d0 ? d0 : (isShotgun ? 14 : isSniper ? 75 : 30);
+        if (isPlasmaLauncher) fireDelay = MathF.Max(fireDelay, 0.85f);
+        var rawDamage = weapon.CodStats?.Damage.FirstOrDefault(d => d > 0) is > 0 and var d0 ? d0 : (isShotgun ? 14 : isSniper ? 75 : 30);
+        var damage = isLauncher && rawDamage <= 35
+            ? launcherKind switch { "rocket" => 230, "plasma" => 195, "bio" => 170, _ => 185 }
+            : rawDamage;
         var hipSpread = weapon.CodStats is { HipSpreadMax: > 0 } h ? Math.Clamp(h.HipSpreadMax * 0.006f, 0.015f, 0.12f) : (isPistol ? 0.032f : 0.045f);
         var aimSpread = weapon.CodStats is { AdsSpread: > 0 and var adsSp } ? Math.Clamp(adsSp, 0.001f, 0.03f) : (isShotgun ? 0.025f : isSniper ? 0.001f : 0.004f);
         var recoil = weapon.CodStats is { RecoilVertical: > 0 } rv ? Math.Clamp(rv.RecoilVertical * 0.02f, 0.4f, 3.5f) : (isSniper ? 2.2f : 1.05f);
-        var clipSize = defaultMag ?? (weapon.CodStats?.ClipSize is > 0 and var cs ? cs : (isShotgun ? 8 : isSniper ? 5 : isPistol ? 15 : 30));
+        var clipSize = defaultMag ?? (weapon.CodStats?.ClipSize is > 0 and var cs ? cs : (isLauncher ? 1 : isShotgun ? 8 : isSniper ? 5 : isPistol ? 15 : 30));
         var shots = weapon.CodStats?.ShotCount is > 1 and var sc ? sc : (isShotgun ? 8 : 1);
         var penMod = PenModOf(weapon.CodStats, weapon.CodStats?.PenetrateMult is > 0 and var pm ? pm : 1f);
-        var rangeInches = weapon.CodStats?.RangeM.FirstOrDefault(r => r > 0) is > 0 and var r0 ? r0 * 39.37f : (float?)null;
+        var rangeInches = !isLauncher && weapon.CodStats?.RangeM.FirstOrDefault(r => r > 0) is > 0 and var r0 ? r0 * 39.37f : (float?)null;
         var dMin = weapon.CodStats?.Damage.LastOrDefault(d => d > 0) ?? 0;
-        var fallOff = dMin > 0 && dMin < damage ? Math.Clamp(1f - (float)dMin / damage, 0.1f, 0.7f) : (float?)null;
+        var fallOff = !isLauncher && dMin > 0 && dMin < damage ? Math.Clamp(1f - (float)dMin / damage, 0.1f, 0.7f) : (float?)null;
 
         var reloadKey = ResolveSeq(weapon.Sequences, "reload", "reload_legendary") ?? "reload";
         var reloadEmptyKey = ResolveSeq(weapon.Sequences, "reload_empty", "reload_empty_legendary") ?? "reload_empty";
@@ -723,18 +896,22 @@ public static partial class Cw25Lua
             shotgunReloadBlock = $"\nSWEP.ShotgunReload = true\nSWEP.ReloadStartTime = {Num(startT)}\nSWEP.InsertShellTime = {Num(insertT)}\nSWEP.ReloadFinishWait = {Num(endT)}";
         }
 
-        var holdNormal = isPistol ? "pistol" : isShotgun ? "shotgun" : "ar2";
+        var holdNormal = isRocketLauncher ? "rpg" : isBioLauncher ? "smg" : isPistol ? "pistol" : isShotgun ? "shotgun" : "ar2";
         var holdRun = isPistol ? "normal" : "passive";
-        var fireModes = weapon.CodStats?.FireType switch
-        {
-            "singleshot" => isSniper && rpm < 80 ? "{\"bolt\"}" : isShotgun && rpm < 100 ? "{\"pump\"}" : "{\"semi\"}",
-            "burst" => weapon.CodStats.BurstCount == 2 ? "{\"2burst\"}" : "{\"3burst\"}",
-            "fullauto" or "beam" => "{\"auto\", \"semi\"}",
-            _ => isShotgun ? "{\"pump\", \"semi\"}" : isSniper ? "{\"bolt\", \"semi\"}" : isPistol ? "{\"semi\"}" : "{\"auto\", \"semi\"}"
-        };
-        var automatic = weapon.CodStats?.FireType is { Length: > 0 } ft
-            ? ft is "fullauto" or "beam" or "burst"
-            : !isShotgun && !isSniper && !isPistol;
+        var fireModes = isLauncher
+            ? "{\"semi\"}"
+            : weapon.CodStats?.FireType switch
+            {
+                "singleshot" => isSniper && rpm < 80 ? "{\"bolt\"}" : isShotgun && rpm < 100 ? "{\"pump\"}" : "{\"semi\"}",
+                "burst" => weapon.CodStats.BurstCount == 2 ? "{\"2burst\"}" : "{\"3burst\"}",
+                "fullauto" or "beam" => "{\"auto\", \"semi\"}",
+                _ => isShotgun ? "{\"pump\", \"semi\"}" : isSniper ? "{\"bolt\", \"semi\"}" : isPistol ? "{\"semi\"}" : "{\"auto\", \"semi\"}"
+            };
+        var automatic = isLauncher
+            ? false
+            : weapon.CodStats?.FireType is { Length: > 0 } ft
+                ? ft is "fullauto" or "beam" or "burst"
+                : !isShotgun && !isSniper && !isPistol;
 
         var anims = BuildAnimations(weapon.Sequences, isShotgun);
         var sounds = BuildSounds(weapon.Sequences, weapon.Sounds);
@@ -744,6 +921,24 @@ public static partial class Cw25Lua
 
         string gripPoseBlock;
         var hasBakedGripAnims = weapon.Sequences.ContainsKey("idle_grip");
+        const string ThinkViewModelBonesLua = """
+                        local front = vm:LookupBone("tag_sight_on2")
+                        if front then
+                            local hideSight = not self.CodAkimbo and self:isAttachmentActive("sights")
+                            vm:ManipulateBoneScale(front, hideSight and vector_origin or Vector(1, 1, 1))
+                        end
+
+                        local seq = tostring(vm:GetSequenceName(vm:GetSequence()) or self.Sequence or "")
+                        local showMag2 = string.find(seq, "reload", 1, true) ~= nil
+                        local magScale = showMag2 and Vector(1, 1, 1) or vector_origin
+                        for _, bname in ipairs({"j_mag2", "j_mag2__left", "j_mag2__right", "j_mag_front2__left", "j_mag_rear2__right"}) do
+                            local mb = vm:LookupBone(bname)
+                            if mb then
+                                vm:ManipulateBoneScale(mb, magScale)
+                            end
+                        end
+            """;
+
         if (weapon.GripPoses is { Count: > 0 } && (hasBakedGripAnims || weapon.GripLayers is { Count: > 0 }))
         {
             var mapLines = string.Concat(weapon.GripPoses.OrderBy(p => p.Key, StringComparer.Ordinal)
@@ -770,6 +965,7 @@ public static partial class Cw25Lua
                     {{mapLines}}}
 
                     function SWEP:updateCodAnimations()
+                        if self.CodAkimbo then return end
                         local hasGrip = false
                         if self.ActiveAttachments then
                             for attName, _ in pairs(codGripPoses) do
@@ -809,18 +1005,7 @@ public static partial class Cw25Lua
                         local vm = self.CW_VM
                         if not IsValid(vm) then return end
 
-                        local front = vm:LookupBone("tag_sight_on2")
-                        if front then
-                            local hideSight = self:isAttachmentActive("sights")
-                            vm:ManipulateBoneScale(front, hideSight and vector_origin or Vector(1, 1, 1))
-                        end
-
-                        local mag2 = vm:LookupBone("j_mag2")
-                        if mag2 then
-                            local seq = tostring(vm:GetSequenceName(vm:GetSequence()) or self.Sequence or "")
-                            local showMag2 = string.sub(seq, 1, 6) == "reload"
-                            vm:ManipulateBoneScale(mag2, showMag2 and Vector(1, 1, 1) or vector_origin)
-                        end
+                    {{ThinkViewModelBonesLua}}
                     end
                     """
                 : $$"""
@@ -834,64 +1019,36 @@ public static partial class Cw25Lua
                         local vm = self.CW_VM
                         if not IsValid(vm) then return end
 
-                        local activeLayer
-                        if self.ActiveAttachments then
-                            for attName, layer in pairs(codGripPoses) do
-                                if self.ActiveAttachments[attName] then
-                                    activeLayer = layer
-                                    break
+                        if not self.CodAkimbo then
+                            local activeLayer
+                            if self.ActiveAttachments then
+                                for attName, layer in pairs(codGripPoses) do
+                                    if self.ActiveAttachments[attName] then
+                                        activeLayer = layer
+                                        break
+                                    end
                                 end
+                            end
+
+                            for _, layer in ipairs(codGripLayers) do
+                                vm:SetPoseParameter(layer, layer == activeLayer and 1 or 0)
                             end
                         end
 
-                        for _, layer in ipairs(codGripLayers) do
-                            vm:SetPoseParameter(layer, layer == activeLayer and 1 or 0)
-                        end
-
-                        local front = vm:LookupBone("tag_sight_on2")
-                        if front then
-                            local hideSight = self:isAttachmentActive("sights")
-                            vm:ManipulateBoneScale(front, hideSight and vector_origin or Vector(1, 1, 1))
-                        end
-
-                        local mag2 = vm:LookupBone("j_mag2")
-                        if mag2 then
-                            local seq = tostring(vm:GetSequenceName(vm:GetSequence()) or self.Sequence or "")
-                            local showMag2 = string.sub(seq, 1, 6) == "reload"
-                            vm:ManipulateBoneScale(mag2, showMag2 and Vector(1, 1, 1) or vector_origin)
-                        end
+                    {{ThinkViewModelBonesLua}}
                     end
                     """;
         }
         else
         {
-            gripPoseBlock = """
+            gripPoseBlock = $$"""
 
                 function SWEP:IndividualThink()
                     if not CLIENT then return end
                     local vm = self.CW_VM
                     if not IsValid(vm) then return end
 
-                    local front = vm:LookupBone("tag_sight_on2")
-                    if front then
-                        local hideSight = self:isAttachmentActive("sights")
-                        vm:ManipulateBoneScale(front, hideSight and vector_origin or Vector(1, 1, 1))
-                    end
-
-                    local mag2 = vm:LookupBone("j_mag2")
-                    if mag2 then
-                        local seq = tostring(vm:GetSequenceName(vm:GetSequence()) or self.Sequence or "")
-                        local showMag2 = string.find(seq, "reload", 1, true) ~= nil
-                        vm:ManipulateBoneScale(mag2, showMag2 and Vector(1, 1, 1) or vector_origin)
-                    end
-                    for _, bname in ipairs({"j_mag2__left", "j_mag2__right", "j_mag_front2__left", "j_mag_rear2__right"}) do
-                        local mb = vm:LookupBone(bname)
-                        if mb then
-                            local seq = tostring(vm:GetSequenceName(vm:GetSequence()) or self.Sequence or "")
-                            local showMag2 = string.find(seq, "reload", 1, true) ~= nil
-                            vm:ManipulateBoneScale(mb, showMag2 and Vector(1, 1, 1) or vector_origin)
-                        end
-                    end
+                {{ThinkViewModelBonesLua}}
                 end
                 """;
         }
@@ -912,13 +1069,16 @@ public static partial class Cw25Lua
             : "";
         var integratedM203Block = weapon.IntegratedM203 ? BuildIntegratedM203Lua(weapon.Sequences, weapon.Sounds) : "";
         var akimboBlock = weapon.Akimbo is { } akSpec ? BuildAkimboLua(weapon, akSpec) : "";
+        var reserveGive = Math.Max(clipSize, weapon.CodStats?.MaxAmmo is > 0 and var ma ? ma : clipSize * 2);
+        var launcherBlock = isLauncher ? BuildLauncherLua(launcherKind, blastRadius, reserveGive) : "";
+        var useEnergyMuzzle = isEnergy || isPlasmaLauncher;
 
         var particleInit = weapon.ParticlePcf is { Length: > 0 } pcf
             ? $"\ngame.AddParticles(\"{pcf}\")\nPrecacheParticleSystem(\"{CodParticleGenerator.MuzzleUnsuppressed}\")\nPrecacheParticleSystem(\"{CodParticleGenerator.MuzzleSuppressed}\")\n"
-                + (isEnergy ? $"PrecacheParticleSystem(\"{CodParticleGenerator.MuzzleEnergy}\")\nPrecacheParticleSystem(\"{CodParticleGenerator.MuzzleEnergySuppressed}\")\n" : "")
+                + (useEnergyMuzzle ? $"PrecacheParticleSystem(\"{CodParticleGenerator.MuzzleEnergy}\")\nPrecacheParticleSystem(\"{CodParticleGenerator.MuzzleEnergySuppressed}\")\n" : "")
             : "";
-        var muzzleUnsupp = weapon.ParticlePcf is { Length: > 0 } ? (isEnergy ? CodParticleGenerator.MuzzleEnergy : CodParticleGenerator.MuzzleUnsuppressed) : "muzzleflash_6";
-        var muzzleSupp = weapon.ParticlePcf is { Length: > 0 } ? (isEnergy ? CodParticleGenerator.MuzzleEnergySuppressed : CodParticleGenerator.MuzzleSuppressed) : "muzzleflash_suppressed";
+        var muzzleUnsupp = weapon.ParticlePcf is { Length: > 0 } ? (useEnergyMuzzle ? CodParticleGenerator.MuzzleEnergy : CodParticleGenerator.MuzzleUnsuppressed) : "muzzleflash_6";
+        var muzzleSupp = weapon.ParticlePcf is { Length: > 0 } ? (useEnergyMuzzle ? CodParticleGenerator.MuzzleEnergySuppressed : CodParticleGenerator.MuzzleSuppressed) : "muzzleflash_suppressed";
         var selectIconLines = weapon.SelectIcon is { Length: > 0 } selIcon
             ? $"\n    SWEP.SelectIcon = surface.GetTextureID(\"{selIcon}\")\n    killicon.Add(\"{className}\", \"{selIcon}\", Color(255, 80, 0, 150))"
             : "";
@@ -1003,9 +1163,9 @@ public static partial class Cw25Lua
             {{{BuildBackupSights(weapon.BackupSights)}}}{{{sightBgLine}}}{{{slotTable}}}
             {{{anims}}}
             {{{sounds}}}
-            SWEP.SpeedDec = {{{(isSniper ? 40 : isPistol ? 10 : 30)}}}
+            SWEP.SpeedDec = {{{(isLauncher || isSniper ? 40 : isPistol ? 10 : 30)}}}
 
-            SWEP.Slot = {{{(isPistol ? 1 : 3)}}}
+            SWEP.Slot = {{{(isLauncher ? 4 : isPistol ? 1 : 3)}}}
             SWEP.SlotPos = 0
             SWEP.NormalHoldType = "{{{holdNormal}}}"
             SWEP.RunHoldType = "{{{holdRun}}}"
@@ -1047,8 +1207,8 @@ public static partial class Cw25Lua
             SWEP.SpreadCooldown = 0.13
             SWEP.Shots = {{{shots}}}
             SWEP.Damage = {{{damage}}}
-            SWEP.CanPenetrate = true
-            SWEP.PenMod = {{{Num(penMod)}}}{{{(isEnergy ? "\nSWEP.CodEnergy = true\nSWEP.CodAutoRecharge = 0.45\nSWEP.NoShells = true\nSWEP.CanRicochet = true\nSWEP.RicochetMaxDot = 0.45\nSWEP.RicochetDamageMult = 0.85" : "")}}}
+            SWEP.CanPenetrate = {{{(isLauncher ? "false" : "true")}}}
+            SWEP.PenMod = {{{Num(penMod)}}}{{{(isEnergy ? "\nSWEP.CodEnergy = true\nSWEP.CodAutoRecharge = 0.45\nSWEP.NoShells = true\nSWEP.CanRicochet = true\nSWEP.RicochetMaxDot = 0.45\nSWEP.RicochetDamageMult = 0.85" : isLauncher ? "\nSWEP.NoShells = true" : "")}}}
             {{{BuildEffectiveRangeOverride(rangeInches, fallOff)}}}SWEP.DeployTime = {{{Num(deployTime)}}}
 
             SWEP.ReloadSpeed = 1
@@ -1057,9 +1217,37 @@ public static partial class Cw25Lua
             SWEP.ReloadHalt = {{{Num(reloadHalt)}}}
             SWEP.ReloadHalt_Empty = {{{Num(reloadEmptyHalt)}}}
             SWEP.SnapToIdlePostReload = false{{{shotgunReloadBlock}}}
-            {{{gripPoseBlock}}}{{{(weapon.IronReticle ? IronReticleLua : "")}}}{{{integratedM203Block}}}{{{akimboBlock}}}
+            {{{gripPoseBlock}}}{{{(weapon.IronReticle ? IronReticleLua : "")}}}{{{integratedM203Block}}}{{{akimboBlock}}}{{{launcherBlock}}}
             """.Replace("\r\n", "\n");
     }
+
+    private static string BuildLauncherLua(string kind, int blastRadius, int reserveGive) => $$"""
+
+        SWEP.CodLauncherKind = "{{kind}}"
+        SWEP.CodBlastRadius = {{blastRadius}}
+
+        function SWEP:Deploy()
+            if SERVER and not self._codLauncherAmmoGiven then
+                local owner = self:GetOwner()
+                if IsValid(owner) then
+                    self._codLauncherAmmoGiven = true
+                    if owner:GetAmmoCount(self.Primary.Ammo) == 0 then
+                        owner:GiveAmmo({{reserveGive}}, self.Primary.Ammo, true)
+                    end
+                end
+            end
+            if self.BaseClass and self.BaseClass.Deploy then
+                return self.BaseClass.Deploy(self)
+            end
+            return true
+        end
+
+        function SWEP:FireBullet(damage, curCone)
+            if SERVER and CodIW7SpawnProjectile then
+                CodIW7SpawnProjectile(self, self.CodLauncherKind, damage, self.CodBlastRadius, curCone)
+            end
+        end
+        """;
 
     private static string BuildAkimboLua(Cw25Weapon weapon, Cw25AkimboSpec akimbo)
     {
@@ -1687,7 +1875,7 @@ public static partial class Cw25Lua
     private static (float Time, float Halt) ReloadTimings(IReadOnlyDictionary<string, (int Frames, int? MagFrame, string Body)> sequences,
         string key, float defaultTime, float defaultHalt)
     {
-        if (!sequences.TryGetValue(key, out var seq) || seq.Frames <= 0) return (defaultTime, defaultHalt);
+        if (!sequences.TryGetValue(key, out var seq) || seq.Frames <= 3) return (defaultTime, defaultHalt);
         var duration = seq.Frames / Fps;
         var events = SoundEvent().Matches(seq.Body)
             .Select(m => (Time: int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) / Fps, Sound: m.Groups[2].Value.ToLowerInvariant()))
@@ -1802,6 +1990,10 @@ public static partial class Cw25Lua
 
     private static string AmmoType(Cw25Weapon weapon)
     {
+        if (weapon.CodStats?.WeapClass == "rocketlauncher" || weapon.Name.Contains("_la_", StringComparison.OrdinalIgnoreCase))
+            return "RPG_Round";
+        if (weapon.CodStats?.WeapClass == "grenade")
+            return "SMG1_Grenade";
         // IW7: HL2 ammo pools per class (no real-world calibers); every energy weapon shares one energy cell pool.
         if (weapon.CodStats is { } cod && cod.Name.StartsWith("iw7_", StringComparison.OrdinalIgnoreCase))
         {
