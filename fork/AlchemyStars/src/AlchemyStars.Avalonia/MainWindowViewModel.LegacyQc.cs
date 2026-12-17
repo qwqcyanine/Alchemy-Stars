@@ -23,8 +23,8 @@ public sealed partial class MainWindowViewModel
     private string legacyEnvironmentStatus = "";
     private bool legacyEnvironmentInitialized;
 
+    private static readonly string[] LegacyWeaponClassKeys = ["Assault Rifles", "Submachine Guns", "Light Machine Guns", "Sniper Rifles", "Shotguns", "Pistols", "Launchers"];
     public ObservableCollection<LegacyCodWeaponEntry> LegacyFilteredWeapons { get; } = [];
-    public string[] LegacyWeaponClassFilterOptions => ["全部", "Assault Rifles", "Submachine Guns", "Light Machine Guns", "Sniper Rifles", "Shotguns", "Pistols", "Launchers"];
 
     public string LegacyEnvironmentStatus { get => legacyEnvironmentStatus; private set { legacyEnvironmentStatus = value; OnPropertyChanged(); } }
     public string LegacyAddonOutputFolder
@@ -40,11 +40,11 @@ public sealed partial class MainWindowViewModel
     public int LegacyWeaponClassFilterIndex
     {
         get => legacyWeaponClassFilterIndex;
-        set { legacyWeaponClassFilterIndex = Math.Clamp(value, 0, LegacyWeaponClassFilterOptions.Length - 1); OnPropertyChanged(); ApplyLegacyWeaponFilter(); }
+        set { legacyWeaponClassFilterIndex = Math.Clamp(value, 0, LegacyWeaponClassKeys.Length); OnPropertyChanged(); ApplyLegacyWeaponFilter(); }
     }
     public bool LegacyAutoCompileMdl { get => legacyAutoCompileMdl; set { legacyAutoCompileMdl = value; OnPropertyChanged(); } }
     public bool LegacyForceReExtract { get => legacyForceReExtract; set { legacyForceReExtract = value; OnPropertyChanged(); } }
-    public string LegacySelectedCountLabel => $"已勾选 {legacyAllWeapons.Count(w => w.IsSelected)} 把武器 / 共 {legacyAllWeapons.Count} 把可用 IW7 武器";
+    public string LegacySelectedCountLabel => string.Format(System.Globalization.CultureInfo.CurrentCulture, Text.LegacySelectedCountFormat, legacyAllWeapons.Count(w => w.IsSelected), legacyAllWeapons.Count);
 
     public string LegacyQcHandsFile { get => legacyQcHandsFile; set { legacyQcHandsFile = value ?? ""; OnPropertyChanged(); } }
     public string LegacyQcWeaponFile { get => legacyQcWeaponFile; set { legacyQcWeaponFile = value ?? ""; OnPropertyChanged(); _ = FillLegacyQcPrintNameAsync(); } }
@@ -119,6 +119,7 @@ public sealed partial class MainWindowViewModel
         var loaded = LegacyCodTurnkeyService.LoadCatalog(legacyEnv, legacyAddonOutputFolder, codCatalog);
         foreach (var item in loaded)
         {
+            item.SetLanguage(IsChinese);
             if (selectedIds.Contains(item.WeaponId)) item.IsSelected = true;
             item.PropertyChanged += LegacyWeaponEntryChanged;
             legacyAllWeapons.Add(item);
@@ -127,6 +128,14 @@ public sealed partial class MainWindowViewModel
         ApplyLegacyWeaponFilter();
         LegacyEnvironmentStatus = BuildLegacyEnvStatus(legacyEnv, legacyAllWeapons.Count);
         OnPropertyChanged(nameof(LegacyAddonOutputFolder));
+        OnPropertyChanged(nameof(LegacySelectedCountLabel));
+    }
+
+    internal void RefreshLegacyLocalizedState()
+    {
+        foreach (var item in legacyAllWeapons) item.SetLanguage(IsChinese);
+        if (legacyEnv is not null)
+            LegacyEnvironmentStatus = BuildLegacyEnvStatus(legacyEnv, legacyAllWeapons.Count);
         OnPropertyChanged(nameof(LegacySelectedCountLabel));
     }
 
@@ -143,19 +152,19 @@ public sealed partial class MainWindowViewModel
             OnPropertyChanged(nameof(LegacySelectedCountLabel));
     }
 
-    private static string BuildLegacyEnvStatus(LegacyEnvironmentInfo env, int weaponCount)
+    private string BuildLegacyEnvStatus(LegacyEnvironmentInfo env, int weaponCount)
     {
-        var saluki = env.HasSalukiCli ? "SalukiCli 就绪" : "未找到 SalukiCli";
-        var iw7 = env.HasIw7Game ? "IW7 游戏库已连接" : "未找到 IW7 游戏目录";
-        var mdl = env.HasStudioMdl ? "studiomdl.exe 就绪" : "未找到 studiomdl.exe";
-        return $"{iw7} · {saluki} · {mdl} · 已索引 {weaponCount} 把可用武器";
+        var saluki = env.HasSalukiCli ? Text.LegacySalukiReady : Text.LegacySalukiMissing;
+        var iw7 = env.HasIw7Game ? Text.LegacyIw7Ready : Text.LegacyIw7Missing;
+        var mdl = env.HasStudioMdl ? Text.LegacyStudioMdlReady : Text.LegacyStudioMdlMissing;
+        return string.Format(System.Globalization.CultureInfo.CurrentCulture, Text.LegacyEnvSummaryFormat, iw7, saluki, mdl, weaponCount);
     }
 
     private void ApplyLegacyWeaponFilter()
     {
         var query = legacyWeaponSearch.Trim();
-        var clsFilter = legacyWeaponClassFilterIndex > 0 && legacyWeaponClassFilterIndex < LegacyWeaponClassFilterOptions.Length
-            ? LegacyWeaponClassFilterOptions[legacyWeaponClassFilterIndex]
+        var clsFilter = legacyWeaponClassFilterIndex > 0 && legacyWeaponClassFilterIndex <= LegacyWeaponClassKeys.Length
+            ? LegacyWeaponClassKeys[legacyWeaponClassFilterIndex - 1]
             : null;
 
         LegacyFilteredWeapons.Clear();
@@ -501,9 +510,11 @@ public sealed partial class MainWindowViewModel
             {
                 BusyMessage = "正在使用 studiomdl 编译手动模式模型并安装到 GMod 插件…";
                 sb.AppendLine("\n[自动编译] 调用隔离 studiomdl.exe…");
+                var qcsToCompile = new List<string> { result.ViewModelQc, result.WorldModelQc };
+                if (result.AttachmentQcs is { Count: > 0 }) qcsToCompile.AddRange(result.AttachmentQcs);
                 await LegacyCodTurnkeyService.CompileQcsAndDeployAsync(
                     env.StudioMdlExe,
-                    [result.ViewModelQc, result.WorldModelQc],
+                    qcsToCompile,
                     outDir,
                     LegacyAddonOutputFolder,
                     line => sb.AppendLine(line));
@@ -587,4 +598,32 @@ public sealed partial class UiText
     public string LegacyQcAttachmentSource => L("配件 CAST 目录（saluki / Greyhound 导出的 vm 配件目录，同时用于提取前握把 IK 姿势）", "Attachment CAST folder (saluki / Greyhound exported vm attachments)");
     public string LegacyQcIconFolder => L("图标与粒子贴图目录（可选，如 iw7_icons/images；会自动探测同级 iw7_vfx/images 生成 .pcf 开火粒子）", "Icon & VFX folder (optional, e.g. iw7_icons/images)");
     public string LegacyQcStatsFolder => L("武器数据目录（可选，如 iw7_stats；填入伤害、射速、后坐力、配件修正与描述）", "Weapon stats folder (optional, e.g. iw7_stats)");
+    public string LegacyRefreshEnv => L("刷新检测", "Refresh");
+    public string LegacyRefreshEnvName => L("刷新环境检测", "Refresh environment detection");
+    public string LegacyAddonFolderLabel => L("GMod 插件输出目录（直接安装进游戏 addons）", "GMod addon output folder (installed directly into game addons)");
+    public string LegacyBrowseAddonTip => L("选择 GMod 插件目录", "Choose GMod addon folder");
+    public string LegacyOpenAddon => L("打开目录", "Open Folder");
+    public string LegacyOpenAddonName => L("打开 GMod 插件目录", "Open GMod addon folder");
+    public string LegacyTurnkeyCardTitle => L("一键勾选武器生成 GMod 插件（全自动解包 + 转贴图 + 图标 + 粒子 + 编译 MDL）", "One-click weapon checklist (auto-extract + textures + icons + particles + compile MDL)");
+    public string LegacySelectedCountFormat => L("已勾选 {0} 把武器 / 共 {1} 把可用 IW7 武器", "{0} selected / {1} available IW7 weapons");
+    public string LegacySearchPlaceholder => L("搜索武器名或代号（如 R3K / KBAR / Volk / NV4）", "Search weapon name or ID (e.g. R3K / KBAR / Volk / NV4)");
+    public string LegacySearchName => L("搜索武器", "Search weapons");
+    public string LegacyFilterByClassName => L("按枪种筛选", "Filter by weapon class");
+    public string LegacyClassAll => L("全部", "All");
+    public string LegacySelectAllFiltered => L("全选当前", "Select All");
+    public string LegacyClearSelection => L("清空", "Clear");
+    public string LegacyWeaponListName => L("IW7 可用武器列表", "Available IW7 weapons");
+    public string LegacyAutoCompileLabel => L("自动调用 GMod studiomdl.exe 编译 .mdl 并直接安装到插件目录（进游戏即玩）", "Compile .mdl via GMod studiomdl.exe and install directly into the addon folder");
+    public string LegacyForceReExtractLabel => L("强制重新从游戏解包已缓存的武器资源", "Force re-extract cached weapon assets from game files");
+    public string LegacyBuildSelectedButton => L("一键全自动生成并安装选中武器到 GMod", "Build & Install Selected Weapons to GMod");
+    public string LegacyManualExpanderHeader => L("其他老 COD 导出目录拖入 / 高级手动模式（BO3 / MWR / AW 等）", "Drop Exported Folder / Advanced Manual Mode (BO3 / MWR / AW...)");
+    public string LegacyManualDropHelp => L("可直接将任意已导出的老 COD 武器根文件夹拖入本页，会自动识别手臂、武器、动画、音效与配件目录。", "Drop any exported legacy CoD weapon root folder onto this page to auto-detect hands, weapon, animations, sounds, and attachments.");
+    public string LegacyOutputPlaceholder => L("留空自动使用中间目录", "Leave blank to use default staging directory");
+    public string LegacySalukiReady => L("SalukiCli 就绪", "SalukiCli ready");
+    public string LegacySalukiMissing => L("未找到 SalukiCli", "SalukiCli not found");
+    public string LegacyIw7Ready => L("IW7 游戏库已连接", "IW7 game connected");
+    public string LegacyIw7Missing => L("未找到 IW7 游戏目录", "IW7 game not found");
+    public string LegacyStudioMdlReady => L("studiomdl.exe 就绪", "studiomdl.exe ready");
+    public string LegacyStudioMdlMissing => L("未找到 studiomdl.exe", "studiomdl.exe not found");
+    public string LegacyEnvSummaryFormat => L("{0} · {1} · {2} · 已索引 {3} 把可用武器", "{0} · {1} · {2} · {3} weapons indexed");
 }

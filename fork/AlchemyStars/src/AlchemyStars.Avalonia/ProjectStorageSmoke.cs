@@ -33,6 +33,7 @@ internal static class ProjectStorageSmoke
             ("dual", """{"SchemaVersion":2,"DualAnimations":[null]}"""),
             ("layers", """{"Animations":[{"Layers":[null]}]}"""),
             ("qc-attachments", """{"Qc":{"Attachments":[null]}}"""),
+            ("legacy-qc-attachments", """{"LegacyQc":{"Attachments":[null]}}"""),
         })
         {
             var path = Path.Combine(folder, name + ".aprj");
@@ -43,9 +44,10 @@ internal static class ProjectStorageSmoke
         }
 
         var compatible = Path.Combine(folder, "null-containers.aprj");
-        File.WriteAllText(compatible, """{"Parts":null,"Animations":null,"DualAnimations":null,"Qc":null}""");
+        File.WriteAllText(compatible, """{"Parts":null,"Animations":null,"DualAnimations":null,"Qc":null,"LegacyQc":null}""");
         var document = store.Load(compatible);
-        Require(document.Parts.Count == 0 && document.Animations.Count == 0 && document.DualAnimations.Count == 0 && document.Qc.Attachments.Count == 0,
+        Require(document.Parts.Count == 0 && document.Animations.Count == 0 && document.DualAnimations.Count == 0
+            && document.Qc.Attachments.Count == 0 && document.LegacyQc.Attachments.Count == 0 && document.LegacyQc.Target == (int)QcTarget.Cw25,
             "Legacy null project containers stopped normalizing to empty collections.");
         File.WriteAllText(compatible, """{"Animations":[{"Layers":null}]}""");
         document = store.Load(compatible);

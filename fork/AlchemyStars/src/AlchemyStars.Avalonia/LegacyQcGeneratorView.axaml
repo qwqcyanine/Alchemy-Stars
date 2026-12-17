@@ -20,8 +20,8 @@
               <StackPanel Spacing="10">
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                   <TextBlock Text="{Binding LegacyEnvironmentStatus}" Classes="muted" TextWrapping="Wrap" VerticalAlignment="Center" />
-                  <Button Grid.Column="1" Classes="secondary" Click="RefreshEnvClick" Content="刷新检测"
-                          AutomationProperties.Name="刷新环境检测" />
+                  <Button Grid.Column="1" Classes="secondary" Click="RefreshEnvClick" Content="{Binding Text.LegacyRefreshEnv}"
+                          AutomationProperties.Name="{Binding Text.LegacyRefreshEnvName}" />
                 </Grid>
 
                 <StackPanel>
@@ -32,15 +32,15 @@
                 </StackPanel>
 
                 <StackPanel Tag="addon" Background="Transparent">
-                  <TextBlock Text="GMod 插件输出目录（直接安装进游戏 addons）" Classes="field-label" TextWrapping="Wrap" />
+                  <TextBlock Text="{Binding Text.LegacyAddonFolderLabel}" Classes="field-label" TextWrapping="Wrap" />
                   <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
-                    <TextBox Text="{Binding LegacyAddonOutputFolder}" AutomationProperties.Name="GMod 插件输出目录" />
-                    <Button Grid.Column="1" Classes="icon" Tag="addon" Click="BrowseTurnkeyClick" ToolTip.Tip="选择 GMod 插件目录"
-                            AutomationProperties.Name="选择 GMod 插件目录">
+                    <TextBox Text="{Binding LegacyAddonOutputFolder}" AutomationProperties.Name="{Binding Text.LegacyAddonFolderLabel}" />
+                    <Button Grid.Column="1" Classes="icon" Tag="addon" Click="BrowseTurnkeyClick" ToolTip.Tip="{Binding Text.LegacyBrowseAddonTip}"
+                            AutomationProperties.Name="{Binding Text.LegacyBrowseAddonTip}">
                       <local:ThemedIcon Classes="product-icon" Glyph="import-assets" IsHitTestVisible="False" />
                     </Button>
-                    <Button Grid.Column="2" Classes="secondary" Click="OpenAddonClick" Content="打开目录"
-                            AutomationProperties.Name="打开 GMod 插件目录" />
+                    <Button Grid.Column="2" Classes="secondary" Click="OpenAddonClick" Content="{Binding Text.LegacyOpenAddon}"
+                            AutomationProperties.Name="{Binding Text.LegacyOpenAddonName}" />
                   </Grid>
                 </StackPanel>
 
@@ -56,23 +56,23 @@
             <Border Classes="card">
               <StackPanel Spacing="10">
                 <Grid ColumnDefinitions="*,Auto">
-                  <TextBlock Text="一键勾选武器生成 GMod 插件（全自动解包 + 转贴图 + 图标 + 粒子 + 编译 MDL）"
+                  <TextBlock Text="{Binding Text.LegacyTurnkeyCardTitle}"
                              Classes="card-title" TextWrapping="Wrap" VerticalAlignment="Center" />
                   <TextBlock Grid.Column="1" Text="{Binding LegacySelectedCountLabel}" Classes="muted" VerticalAlignment="Center" />
                 </Grid>
 
                 <Grid ColumnDefinitions="*,140,Auto,Auto" ColumnSpacing="6">
-                  <TextBox Text="{Binding LegacyWeaponSearch}" PlaceholderText="搜索武器名或代号（如 R3K / KBAR / Volk / NV4）"
-                           AutomationProperties.Name="搜索武器" />
-                  <ComboBox Grid.Column="1" HorizontalAlignment="Stretch" ItemsSource="{Binding LegacyWeaponClassFilterOptions}"
-                            SelectedIndex="{Binding LegacyWeaponClassFilterIndex, Mode=TwoWay}" AutomationProperties.Name="按枪种筛选" />
-                  <Button Grid.Column="2" Classes="secondary" Click="SelectAllFilteredClick" Content="全选当前"
-                          AutomationProperties.Name="全选当前武器" />
-                  <Button Grid.Column="3" Classes="secondary" Click="ClearSelectionClick" Content="清空"
-                          AutomationProperties.Name="清空已选武器" />
+                  <TextBox Text="{Binding LegacyWeaponSearch}" PlaceholderText="{Binding Text.LegacySearchPlaceholder}"
+                           AutomationProperties.Name="{Binding Text.LegacySearchName}" />
+                  <ComboBox Grid.Column="1" HorizontalAlignment="Stretch" ItemsSource="{Binding LegacyWeaponClassOptions}"
+                            SelectedIndex="{Binding LegacyWeaponClassFilterIndex, Mode=TwoWay}" AutomationProperties.Name="{Binding Text.LegacyFilterByClassName}" />
+                  <Button Grid.Column="2" Classes="secondary" Click="SelectAllFilteredClick" Content="{Binding Text.LegacySelectAllFiltered}"
+                          AutomationProperties.Name="{Binding Text.LegacySelectAllFiltered}" />
+                  <Button Grid.Column="3" Classes="secondary" Click="ClearSelectionClick" Content="{Binding Text.LegacyClearSelection}"
+                          AutomationProperties.Name="{Binding Text.LegacyClearSelection}" />
                 </Grid>
 
-                <ListBox ItemsSource="{Binding LegacyFilteredWeapons}" Height="250" AutomationProperties.Name="IW7 可用武器列表">
+                <ListBox ItemsSource="{Binding LegacyFilteredWeapons}" Height="250" AutomationProperties.Name="{Binding Text.LegacyWeaponListName}">
                   <ListBox.ItemTemplate>
                     <DataTemplate x:DataType="local:LegacyCodWeaponEntry">
                       <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8" Margin="2,2">
@@ -87,24 +87,24 @@
                   </ListBox.ItemTemplate>
                 </ListBox>
 
-                <CheckBox IsChecked="{Binding LegacyAutoCompileMdl}" AutomationProperties.Name="自动编译 MDL 到插件">
-                  <TextBlock Text="自动调用 GMod studiomdl.exe 编译 .mdl 并直接安装到插件目录（进游戏即玩）" TextWrapping="Wrap" />
+                <CheckBox IsChecked="{Binding LegacyAutoCompileMdl}" AutomationProperties.Name="{Binding Text.LegacyAutoCompileLabel}">
+                  <TextBlock Text="{Binding Text.LegacyAutoCompileLabel}" TextWrapping="Wrap" />
                 </CheckBox>
-                <CheckBox IsChecked="{Binding LegacyForceReExtract}" AutomationProperties.Name="强制重新解包缓存资源">
-                  <TextBlock Text="强制重新从游戏解包已缓存的武器资源" TextWrapping="Wrap" />
+                <CheckBox IsChecked="{Binding LegacyForceReExtract}" AutomationProperties.Name="{Binding Text.LegacyForceReExtractLabel}">
+                  <TextBlock Text="{Binding Text.LegacyForceReExtractLabel}" TextWrapping="Wrap" />
                 </CheckBox>
 
                 <Button Classes="primary" Click="BuildSelectedClick" IsEnabled="{Binding !IsBusy}"
                         HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
-                        Content="一键全自动生成并安装选中武器到 GMod" AutomationProperties.Name="一键全自动生成并安装选中武器到 GMod" />
+                        Content="{Binding Text.LegacyBuildSelectedButton}" AutomationProperties.Name="{Binding Text.LegacyBuildSelectedButton}" />
               </StackPanel>
             </Border>
 
             <!-- Advanced collapsed manual mode / single exported folder drop -->
-            <Expander Classes="property-group" Header="其他老 COD 导出目录拖入 / 高级手动模式（BO3 / MWR / AW 等）" IsExpanded="False"
-                      AutomationProperties.Name="其他老 COD 导出目录拖入 / 高级手动模式">
+            <Expander Classes="property-group" Header="{Binding Text.LegacyManualExpanderHeader}" IsExpanded="False"
+                      AutomationProperties.Name="{Binding Text.LegacyManualExpanderHeader}">
               <StackPanel Spacing="10" Margin="0,6,0,0">
-                <TextBlock Text="可直接将任意已导出的老 COD 武器根文件夹拖入本页，会自动识别手臂、武器、动画、音效与配件目录。"
+                <TextBlock Text="{Binding Text.LegacyManualDropHelp}"
                            Classes="muted" TextWrapping="Wrap" />
                 <StackPanel><TextBlock Text="{Binding Text.QcSubCategory}" Classes="field-label" />
                   <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding QcSubCategoryOptions}" SelectedIndex="{Binding LegacyQcSubCategoryIndex, Mode=TwoWay}" AutomationProperties.Name="{Binding Text.QcSubCategory}" /></StackPanel>
@@ -132,7 +132,7 @@
                   <Grid ColumnDefinitions="*,Auto"><TextBox Text="{Binding LegacyQcStatsFolder}" AutomationProperties.Name="{Binding Text.LegacyQcStatsFolder}" />
                     <Button Grid.Column="1" Classes="icon" Tag="stats" Click="BrowseClick" Margin="6,0,0,0" ToolTip.Tip="{Binding Text.LegacyQcStatsFolder}" AutomationProperties.Name="{Binding Text.LegacyQcStatsFolder}"><local:ThemedIcon Classes="product-icon" Glyph="import-assets" IsHitTestVisible="False" /></Button></Grid></StackPanel>
                 <StackPanel Tag="output" Background="Transparent"><TextBlock Text="{Binding Text.QcOutputFolder}" Classes="field-label" />
-                  <Grid ColumnDefinitions="*,Auto"><TextBox Text="{Binding LegacyQcOutputFolder}" PlaceholderText="留空自动使用中间目录" AutomationProperties.Name="{Binding Text.QcOutputFolder}" />
+                  <Grid ColumnDefinitions="*,Auto"><TextBox Text="{Binding LegacyQcOutputFolder}" PlaceholderText="{Binding Text.LegacyOutputPlaceholder}" AutomationProperties.Name="{Binding Text.QcOutputFolder}" />
                     <Button Grid.Column="1" Classes="icon" Tag="output" Click="BrowseClick" Margin="6,0,0,0" ToolTip.Tip="{Binding Text.QcOutputFolder}" AutomationProperties.Name="{Binding Text.QcOutputFolder}"><local:ThemedIcon Classes="product-icon" Glyph="import-assets" IsHitTestVisible="False" /></Button></Grid></StackPanel>
                 <TextBlock Text="{Binding Text.QcAttachmentPack}" Classes="field-label" Margin="0,6,0,0" />
                 <StackPanel Tag="attsrc" Background="Transparent"><TextBlock Text="{Binding Text.LegacyQcAttachmentSource}" Classes="field-label" TextWrapping="Wrap" />

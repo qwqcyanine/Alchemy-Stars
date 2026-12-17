@@ -88,9 +88,12 @@ public sealed class WorkspaceProjectStore
         document.Animations ??= [];
         document.Qc ??= new();
         document.Qc.Attachments ??= [];
+        document.LegacyQc ??= new() { Target = (int)QcTarget.Cw25 };
+        document.LegacyQc.Attachments ??= [];
         if (document.Parts.Any(part => part is null) || document.Animations.Any(animation => animation is null)
             || document.DualAnimations.Any(animation => animation is null)
-            || document.Qc.Attachments.Any(path => path is null))
+            || document.Qc.Attachments.Any(path => path is null)
+            || document.LegacyQc.Attachments.Any(path => path is null))
             throw new InvalidDataException("Project collections cannot contain null entries.");
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (var animation in document.Animations)

@@ -17,6 +17,7 @@ public sealed partial class MainWindowViewModel
     public IReadOnlyList<LocalizedOption> OutputUpAxes { get; private set; } = [];
     public IReadOnlyList<LocalizedOption> QcMwLayoutOptions { get; private set; } = [];
     public IReadOnlyList<LocalizedOption> QcSubCategoryOptions { get; private set; } = [];
+    public IReadOnlyList<LocalizedOption> LegacyWeaponClassOptions { get; private set; } = [];
 
     private void InitializeLocalizedOptions()
     {
@@ -27,6 +28,7 @@ public sealed partial class MainWindowViewModel
         OutputUpAxes = [new(Text.KeepSceneAxis), new("Z-up"), new("Y-up")];
         QcMwLayoutOptions = [new(Text.QcMwLayoutOfficial), new(Text.QcMwLayoutSingle)];
         QcSubCategoryOptions = [new(Text.QcSubCategoryAuto), .. MwBaseLua.SubCategories.Select(label => new LocalizedOption(label))];
+        LegacyWeaponClassOptions = [new(Text.LegacyClassAll), .. LegacyWeaponClassKeys.Select(label => new LocalizedOption(label))];
     }
 
     private void RefreshLocalizedOptions()
@@ -39,10 +41,12 @@ public sealed partial class MainWindowViewModel
         QcMwLayoutOptions[0].Label = Text.QcMwLayoutOfficial;
         QcMwLayoutOptions[1].Label = Text.QcMwLayoutSingle;
         QcSubCategoryOptions[0].Label = Text.QcSubCategoryAuto;
+        LegacyWeaponClassOptions[0].Label = Text.LegacyClassAll;
         OnPropertyChanged(nameof(QcTargetHelp));
         OnPropertyChanged(nameof(QcCategoryLabel));
         OnPropertyChanged(nameof(LegacyQcTargetHelp));
         OnPropertyChanged(nameof(LegacyQcCategoryLabel));
+        RefreshLegacyLocalizedState();
         RefreshCodLocalizedOptions();
         static void Refresh(IReadOnlyList<LocalizedOption> options, string[] labels)
         {

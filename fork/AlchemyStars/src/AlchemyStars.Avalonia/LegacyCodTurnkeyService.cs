@@ -11,6 +11,7 @@ public sealed class LegacyCodWeaponEntry : ObservableModel
     private bool isSelected;
     private bool isInstalled;
     private bool isCached;
+    private bool isChinese = true;
 
     public required string WeaponId { get; init; }
     public required string Slug { get; init; }
@@ -46,8 +47,21 @@ public sealed class LegacyCodWeaponEntry : ObservableModel
         }
     }
 
-    public string StatusLabel => IsInstalled ? "已安装" : IsCached ? "已缓存" : "";
-    public string SummaryLine => $"{DisplayName}  ({WeaponId} · {SubCategory} · {ClipSize}发 · {Rpm:0} RPM)";
+    public void SetLanguage(bool chinese)
+    {
+        if (isChinese == chinese) return;
+        isChinese = chinese;
+        RaisePropertyChanged(nameof(StatusLabel));
+        RaisePropertyChanged(nameof(SummaryLine));
+    }
+
+    public string StatusLabel => IsInstalled
+        ? (isChinese ? "已安装" : "Installed")
+        : IsCached ? (isChinese ? "已缓存" : "Cached") : "";
+
+    public string SummaryLine => isChinese
+        ? $"{DisplayName}  ({WeaponId} · {SubCategory} · {ClipSize}发 · {Rpm:0} RPM)"
+        : $"{DisplayName}  ({WeaponId} · {SubCategory} · {ClipSize} rds · {Rpm:0} RPM)";
 }
 
 public sealed record LegacyEnvironmentInfo(
