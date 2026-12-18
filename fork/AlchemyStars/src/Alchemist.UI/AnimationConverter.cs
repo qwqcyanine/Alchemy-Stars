@@ -457,6 +457,49 @@ namespace Alchemist.UI
                     solver.MoverWeights.Insert(0, new(0, 0));
             }
 
+            // Pistols and several bolt/lever clips animate the left hand off the grip in FK without authoring
+            // ik_out_start_left_hand / ik_in_start_left_hand notetracks. An empty Weights list defaults IKTwoBoneSolver
+            // to weight 1.0, gluing the left hand to tag_ik_loc_le ("force reload"). Measure the un-solved FK excursion
+            // between EndBone and TargetBone and smoothly release left-hand IK (and finger pose) while the hand leaves the grip.
+            if (lSolver is not null && lSolver.Weights.Count == 0 && lSolver.MoverWeights.Count == 0 && player.FrameCount > 2)
+            {
+                var nFrames = (int)MathF.Ceiling(player.FrameCount);
+                var fkDists = new float[nFrames];
+                for (var f = 0; f < nFrames; f++)
+                {
+                    skeleton.InitializeAnimationTransforms();
+                    foreach (var layer in player.Layers)
+                    {
+                        if (ReferenceEquals(layer, plSampler)) continue;
+                        layer.Update(f, AnimationSampleType.AbsoluteFrameTime);
+                    }
+                    NormalizeSampledRotations(skeleton);
+                    skeleton.Update();
+                    fkDists[f] = Vector3.Distance(lSolver.EndBone.WorldTranslation, lSolver.TargetBone.WorldTranslation);
+                }
+
+                var restDist = MathF.Min(fkDists[0], fkDists[^1]);
+                var maxExcursion = 0f;
+                for (var f = 0; f < nFrames; f++)
+                    maxExcursion = MathF.Max(maxExcursion, fkDists[f] - restDist);
+
+                // > 2.0 cm (~0.8 in) FK excursion from the grip target means the hand genuinely leaves the weapon.
+                if (maxExcursion > 2.0f)
+                {
+                    var releaseFingerPose = plSampler is not null && plSampler.Weights.Count == 0;
+                    for (var f = 0; f < nFrames; f++)
+                    {
+                        var excursion = fkDists[f] - restDist;
+                        var t = Math.Clamp((excursion - 0.8f) / 3.2f, 0f, 1f);
+                        var w = 1f - t * t * (3f - 2f * t);
+                        lSolver.Weights.Add(new(f, w));
+                        if (releaseFingerPose)
+                            plSampler!.Weights.Add(new(f, w));
+                    }
+                    Logging.Logger.Info($"Auto-released Left Hand IK across FK excursion ({maxExcursion:0.0} cm) on un-notetracked clip.");
+                }
+            }
+
             if (smoothIkTransitions)
             {
                 static void SmoothStepRamps(List<AnimationKeyFrame<float, float>>? keys)

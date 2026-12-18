@@ -23,12 +23,15 @@ internal static class SmdModelExporter
         Func<string, Vector3, Vector2>? uvOverride = null, IReadOnlySet<string>? excludeTriangleBones = null,
         IReadOnlySet<string>? includeTriangleBones = null)
     {
+        var hasIncludeFilter = includeTriangleBones is { Count: > 0 };
         var excludedBoneIds = excludeTriangleBones is { Count: > 0 }
             ? skeleton.Bones.Select((b, i) => (b.Name!, i)).Where(x => excludeTriangleBones.Contains(x.Item1)).Select(x => x.i).ToHashSet()
             : null;
-        var includedBoneIds = includeTriangleBones is { Count: > 0 }
-            ? skeleton.Bones.Select((b, i) => (b.Name!, i)).Where(x => includeTriangleBones.Contains(x.Item1)).Select(x => x.i).ToHashSet()
+        var includedBoneIds = hasIncludeFilter
+            ? skeleton.Bones.Select((b, i) => (b.Name!, i)).Where(x => includeTriangleBones!.Contains(x.Item1)).Select(x => x.i).ToHashSet()
             : null;
+        if (hasIncludeFilter && (includedBoneIds is null || includedBoneIds.Count == 0))
+            return 0;
         var bind = new SkeletonAnimation("bind", skeleton) { TransformType = TransformType.Absolute, Framerate = 30 };
         for (var index = 0; index < skeleton.Bones.Count; index++)
         {
@@ -77,10 +80,10 @@ internal static class SmdModelExporter
                     && VertexAllIn(indices[index + 1], excludedBoneIds)
                     && VertexAllIn(indices[index + 2], excludedBoneIds))
                     continue;
-                if (includedBoneIds is { Count: > 0 }
-                    && !(VertexAllIn(indices[index], includedBoneIds)
-                        && VertexAllIn(indices[index + 1], includedBoneIds)
-                        && VertexAllIn(indices[index + 2], includedBoneIds)))
+                if (hasIncludeFilter
+                    && !(VertexAllIn(indices[index], includedBoneIds!)
+                        && VertexAllIn(indices[index + 1], includedBoneIds!)
+                        && VertexAllIn(indices[index + 2], includedBoneIds!)))
                     continue;
                 meshWroteAny = true;
                 writer.WriteLine(material);

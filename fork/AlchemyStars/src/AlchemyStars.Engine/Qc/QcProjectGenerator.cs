@@ -158,7 +158,7 @@ public static partial class QcProjectGenerator
     ];
 
     private static readonly string[] SkippedClips = ["branched", "transition", "additive", "pose", "settle", "non_loop", "override", "retracted", "hybrid", "nvg"];
-    private static readonly string[] SequenceClips = ["idle", "raise", "pullout", "drop", "putaway", "fire", "reload", "inspect", "melee", "selectsemi", "ads_up", "ads_down",
+    private static readonly string[] SequenceClips = ["idle", "raise", "pullout", "drop", "putaway", "fire", "rechamber", "reload", "inspect", "melee", "selectsemi", "ads_up", "ads_down",
         "gl_idle", "gl_fire", "gl_reload", "gl_togrenade", "gl_fromgrenade", "gl_raise", "gl_drop", "gl_ads_up", "gl_ads_down"];
 
     private static IReadOnlyList<(string Key, string Value)> Trivia(QcTrivia? typed, Cod20Stats? stats, Cod20Stats.Weapon? weapon)
@@ -244,7 +244,8 @@ public static partial class QcProjectGenerator
             var sequenceSources = new Dictionary<string, string>();
             static bool NeedsCwGripVariant(string seqName) =>
                 seqName is "idle" or "fire" or "fire_last" or "draw" or "draw_first" or "draw_quick" or "holster" or "holster_quick" or "melee"
-                || seqName.StartsWith("reload", StringComparison.Ordinal);
+                || seqName.StartsWith("reload", StringComparison.Ordinal)
+                || seqName.StartsWith("rechamber", StringComparison.Ordinal);
             foreach (var group in clips.Where(clip => SequenceName(clip.Key) is not null)
                 .GroupBy(clip => clip.Key.StartsWith("ads_", StringComparison.Ordinal) ? clip.Key : string.Join('_', clip.Key.Split('_').Where(token => token != "ads")))
                 .OrderBy(group => group.Key, StringComparer.Ordinal))
@@ -1043,20 +1044,23 @@ public static partial class QcProjectGenerator
             if (part.Category != "sights" || part.AimKey is null || part.ReticleLocal is not { } reticleLocal) continue;
             if (BoneInView(idleSmd, part.Mount) is not { } mountPose) continue;
             var reticleInView = mountPose.P + Vector3.Transform(reticleLocal, mountPose.Q);
-            var isMagnified = part.Class.Contains("acog", StringComparison.OrdinalIgnoreCase)
+            var isVmhPart = part.Class.Contains("vmh", StringComparison.OrdinalIgnoreCase);
+            var isMagnified = isVmhPart
+                || part.Class.Contains("acog", StringComparison.OrdinalIgnoreCase)
                 || part.Class.Contains("fourx", StringComparison.OrdinalIgnoreCase)
                 || part.Class.Contains("scope", StringComparison.OrdinalIgnoreCase)
-                || part.Class.Contains("hybrid", StringComparison.OrdinalIgnoreCase);
+                || part.Class.Contains("hybrid", StringComparison.OrdinalIgnoreCase)
+                || part.Class.Contains("therm", StringComparison.OrdinalIgnoreCase);
 
             // Prefer CoD's authored per-optic ADS clip (ads_up_acog, ads_up_elo, ads_up_reflex...) for authentic eye relief.
             // In CoD, magnified optics also zoom the viewmodel FOV (~32° vs CW 2.5 PiP's unzoomed 48° outer viewmodel), so pull PiP
-            // scopes 0.71x closer along X so the scope housing subtends the exact same ~35.7% screen width as in IW7.
-            float eyeDist = isMagnified ? 5.2f : 8.5f;
+            // scopes closer along X so the scope housing subtends the authentic screen width.
+            float eyeDist = isVmhPart ? 5.6f : (isMagnified ? 5.2f : 8.5f);
             var opticAdsSmd = FindOpticAdsSmd(animsDir, part.Class, part.Mount);
             if (opticAdsSmd is not null && BoneInView(opticAdsSmd, part.Mount) is { } adsMount)
             {
                 var adsReticle = adsMount.P + Vector3.Transform(reticleLocal, adsMount.Q);
-                eyeDist = isMagnified ? adsReticle.X * 0.71f : adsReticle.X;
+                eyeDist = isVmhPart ? adsReticle.X * 0.74f : (isMagnified ? adsReticle.X * 0.71f : adsReticle.X);
             }
             var targetReticle = new Vector3(eyeDist, 0, 0);
             var targetQ = opticAdsSmd is not null && BoneInView(opticAdsSmd, part.Mount) is { } am ? am.Q : mountPose.Q;
@@ -1224,7 +1228,7 @@ public static partial class QcProjectGenerator
         var low = (className + "_" + mount).ToLowerInvariant();
         string? suffix = low.Contains("acog") ? "acog"
             : low.Contains("elo") ? "elo"
-            : low.Contains("hybrid") ? "hybrid"
+            : low.Contains("vmh") || low.Contains("hybrid") ? "hybrid"
             : low.Contains("thermal") || low.Contains("therm") ? "thermal"
             : low.Contains("phase") ? "phase"
             : low.Contains("reflex") ? "reflex"
@@ -1915,37 +1919,26 @@ public static partial class QcProjectGenerator
             world.AppendLine("\tblank\n}");
         }
         // After the part groups: ARC9 elements address bodygroups by index (receiver 0, parts 1..).
-        // IW7 guns bundle PEQ laser/cords and rail covers onto tag_sight_on/off; split them into independent bodygroups.
-        var hasBundled = HasBundledSightAccessories(weapon.FilePath, allSightBones);
-        static bool IsPureSightMat(string mat) =>
-            mat.Contains("sight", StringComparison.OrdinalIgnoreCase)
-            || mat.Contains("scope", StringComparison.OrdinalIgnoreCase)
-            || mat.Contains("glass", StringComparison.OrdinalIgnoreCase)
-            || mat.Contains("stencil", StringComparison.OrdinalIgnoreCase)
-            || mat.Contains("iron", StringComparison.OrdinalIgnoreCase)
-            || mat.Contains("ammo", StringComparison.OrdinalIgnoreCase);
+        // IW7 guns bundle PEQ laser/cords (*accessories* material) onto tag_sight_on/off; split ONLY the PEQ laser into rail_laser,
+        // while keeping ALL non-accessory iron-sight housings, posts, tritium vials, and top rail panels together inside tag_sight
+        // so iron sights are never torn apart into a bogus "Rail Cover" bodygroup.
+        var hasBundled = allSightBones.Count > 0 && HasBundledSightAccessories(weapon.FilePath, allSightBones);
         static bool IsAccessoryMat(string mat) =>
             mat.Contains("accessories", StringComparison.OrdinalIgnoreCase);
 
         if (hasBundled)
         {
-            var hasOn = Export(receiver + "_sight", weapon, [hands], null, (_, m) => IsPureSightMat(m), includeTris: sightOnBones) > 0;
-            var hasOff = Export(receiver + "_sight_off", weapon, [hands], null, (_, m) => IsPureSightMat(m), includeTris: sightOffBones) > 0;
+            var hasOn = sightOnBones.Count > 0 && Export(receiver + "_sight", weapon, [hands], null, (_, m) => !IsAccessoryMat(m), includeTris: sightOnBones) > 0;
+            var hasOff = sightOffBones.Count > 0 && Export(receiver + "_sight_off", weapon, [hands], null, (_, m) => !IsAccessoryMat(m), includeTris: sightOffBones) > 0;
             if (hasOn || hasOff)
             {
-                var hasWorldOn = hasOn && Export("w_" + receiver + "_sight", standalone, [], null, (_, m) => IsPureSightMat(m), includeTris: sightOnBones) > 0;
-                var hasWorldOff = hasOff && Export("w_" + receiver + "_sight_off", standalone, [], null, (_, m) => IsPureSightMat(m), includeTris: sightOffBones) > 0;
+                var hasWorldOn = hasOn && Export("w_" + receiver + "_sight", standalone, [], null, (_, m) => !IsAccessoryMat(m), includeTris: sightOnBones) > 0;
+                var hasWorldOff = hasOff && Export("w_" + receiver + "_sight_off", standalone, [], null, (_, m) => !IsAccessoryMat(m), includeTris: sightOffBones) > 0;
                 view.AppendLine(IronSightBodygroup(hasOn ? $"meshes/{receiver}_sight.smd" : null, hasOff ? $"meshes/{receiver}_sight_off.smd" : null));
                 world.AppendLine(IronSightBodygroup(hasWorldOn ? $"meshes/w_{receiver}_sight.smd" : null, hasWorldOff ? $"meshes/w_{receiver}_sight_off.smd" : null));
             }
-            if (Export(receiver + "_handguard", weapon, [hands], null, (_, m) => !IsPureSightMat(m) && !IsAccessoryMat(m), includeTris: sightOnBones) > 0)
-            {
-                Export("w_" + receiver + "_handguard", standalone, [], null, (_, m) => !IsPureSightMat(m) && !IsAccessoryMat(m), includeTris: sightOnBones);
-                view.AppendLine(HandguardBodygroup($"meshes/{receiver}_handguard.smd"));
-                world.AppendLine(HandguardBodygroup($"meshes/w_{receiver}_handguard.smd"));
-            }
-            var hasTop = Export(receiver + "_laser_top", weapon, [hands], null, (_, m) => IsAccessoryMat(m), includeTris: sightOnBones) > 0;
-            var hasSide = Export(receiver + "_laser_side", weapon, [hands], null, (_, m) => IsAccessoryMat(m), includeTris: sightOffBones) > 0;
+            var hasTop = sightOnBones.Count > 0 && Export(receiver + "_laser_top", weapon, [hands], null, (_, m) => IsAccessoryMat(m), includeTris: sightOnBones) > 0;
+            var hasSide = sightOffBones.Count > 0 && Export(receiver + "_laser_side", weapon, [hands], null, (_, m) => IsAccessoryMat(m), includeTris: sightOffBones) > 0;
             if (hasTop || hasSide)
             {
                 if (hasTop) Export("w_" + receiver + "_laser_top", standalone, [], null, (_, m) => IsAccessoryMat(m), includeTris: sightOnBones);
@@ -1956,8 +1949,8 @@ public static partial class QcProjectGenerator
         }
         else
         {
-            var hasOn = Export(receiver + "_sight", weapon, [hands], includeTris: sightOnBones) > 0;
-            var hasOff = Export(receiver + "_sight_off", weapon, [hands], includeTris: sightOffBones) > 0;
+            var hasOn = sightOnBones.Count > 0 && Export(receiver + "_sight", weapon, [hands], includeTris: sightOnBones) > 0;
+            var hasOff = sightOffBones.Count > 0 && Export(receiver + "_sight_off", weapon, [hands], includeTris: sightOffBones) > 0;
             if (hasOn || hasOff)
             {
                 var hasWorldOn = hasOn && Export("w_" + receiver + "_sight", standalone, [], includeTris: sightOnBones) > 0;
@@ -2052,9 +2045,11 @@ public static partial class QcProjectGenerator
 
     private static HashSet<string> SubtreeBones(Skeleton skeleton, IReadOnlySet<string> roots)
     {
-        var set = new HashSet<string>(roots, StringComparer.OrdinalIgnoreCase);
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var bone in skeleton.Bones)
         {
+            if (bone.Name is { } selfName && selfName.Contains("_strap_", StringComparison.OrdinalIgnoreCase))
+                continue;
             for (var cur = bone; cur is not null; cur = cur.Parent)
             {
                 if (cur.Name is { } n && roots.Contains(n))
@@ -2079,8 +2074,12 @@ public static partial class QcProjectGenerator
         {
             var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var bone in skeleton.Bones)
+            {
+                if (bone.Name is { } selfName && selfName.Contains("_strap_", StringComparison.OrdinalIgnoreCase))
+                    continue;
                 for (var cur = bone; cur is not null; cur = cur.Parent)
                     if (cur.Name is { } n && roots.Contains(n)) { set.Add(bone.Name!); break; }
+            }
             return set;
         }
         sightOnSubtree = Under(new(["tag_sight_on", "tag_sight_on2"], StringComparer.OrdinalIgnoreCase));
