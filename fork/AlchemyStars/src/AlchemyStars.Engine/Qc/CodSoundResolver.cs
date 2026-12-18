@@ -22,9 +22,9 @@ public static partial class CodSoundResolver
     /// <summary>Foley aliases fired by 5004 events in the given QC sequence bodies.</summary>
     public static IReadOnlyList<string> Aliases(IEnumerable<string> bodies) =>
         bodies.SelectMany(body => SoundEvent().Matches(body).Select(match => match.Groups[1].Value))
-            .Where(name => name.StartsWith("wfoly", StringComparison.OrdinalIgnoreCase)
-                || name.StartsWith("wpfoly", StringComparison.OrdinalIgnoreCase)
-                || (name.StartsWith("weap_", StringComparison.OrdinalIgnoreCase) && name.EndsWith("_plr", StringComparison.OrdinalIgnoreCase)))
+            .Where(name => !name.StartsWith("Viewmodel.", StringComparison.OrdinalIgnoreCase)
+                && !name.StartsWith("MW_Melee.", StringComparison.OrdinalIgnoreCase)
+                && !name.StartsWith("COD_Melee.", StringComparison.OrdinalIgnoreCase))
             .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToArray();
 
     /// <param name="script">Sound script the sound.Add (or CW 2.5 addReloadSound) calls are appended to (shared with <see cref="CodFireSound"/>).</param>
@@ -179,25 +179,160 @@ public static partial class CodSoundResolver
             if (CodFolders.Find([soundDirectory], [alias], ext) is { } exact)
                 return [exact];
         }
-        // IW7 animation notetracks look like weap_<w>_<action>_plr and map to wpfoly_<w>_<action>*.wav / vestgear_<w>_<action>*.wav.
-        if (alias.StartsWith("weap_", StringComparison.OrdinalIgnoreCase) && alias.EndsWith("_plr", StringComparison.OrdinalIgnoreCase))
-        {
-            var body = alias[5..^4];
-            var sep = body.IndexOf('_');
-            if (sep > 0)
+
+        var allWavs = Directory.GetFiles(soundDirectory, "*.wav", SearchOption.AllDirectories);
+        if (allWavs.Length == 0) return [];
+
+        var directHits = allWavs.Where(p =>
             {
-                var weapon = body[..sep];
-                var action = body[(sep + 1)..];
-                var candidates = new[]
+                var s = Path.GetFileNameWithoutExtension(p);
+                return s.Equals(alias, StringComparison.OrdinalIgnoreCase)
+                    || s.StartsWith(alias + "_v", StringComparison.OrdinalIgnoreCase)
+                    || s.StartsWith(alias + "_0", StringComparison.OrdinalIgnoreCase);
+            })
+            .Order(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (directHits.Length > 0) return directHits;
+
+        // RPR Evo (iw7_ripper_mp) shorthand Cast notetracks wp_e_<group><step> -> wpfoly_evo_<action>_v1.wav.
+        if (alias.StartsWith("wp_e_", StringComparison.OrdinalIgnoreCase))
+        {
+            var evoAction = alias[5..].ToLowerInvariant() switch
+            {
+                "b1" => "empty_end",
+                "b2" => "empty_clipout",
+                "b3" => "empty_chamber",
+                "b4" => "empty_clipin",
+                "b5" => "empty_lift",
+                "c1" => "empty_fast_end",
+                "c2" => "empty_fast_clipout",
+                "c3" => "empty_fast_chamber",
+                "c4" => "empty_fast_clipin",
+                "c5" => "empty_fast_lift",
+                "d1" => "fast_clipout",
+                "d2" => "fast_clipin",
+                "d3" => "fast_end",
+                "d4" => "fast_lift",
+                "e1" => "first_pullout",
+                "f1" => "reload_clipin",
+                "f2" => "reload_clipout",
+                "f3" => "reload_end",
+                "f4" => "reload_lift",
+                _ => ""
+            };
+            if (evoAction.Length > 0)
+            {
+                foreach (var pfx in new[] { "wpfoly_evo_", "vestgear_evo_" })
                 {
-                    action,
-                    action.StartsWith("reload_", StringComparison.OrdinalIgnoreCase) ? action[7..] : "",
-                    action.StartsWith("clip", StringComparison.OrdinalIgnoreCase) ? "reload_" + action : "",
-                }.Where(a => a.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-                var allWavs = Directory.GetFiles(soundDirectory, "*.wav", SearchOption.AllDirectories);
-                foreach (var prefix in new[] { $"wpfoly_{weapon}_", $"vestgear_{weapon}_" })
+                    var evoHits = allWavs.Where(p => Path.GetFileNameWithoutExtension(p).StartsWith(pfx + evoAction, StringComparison.OrdinalIgnoreCase))
+                        .Order(StringComparer.OrdinalIgnoreCase).ToArray();
+                    if (evoHits.Length > 0) return evoHits;
+                }
+            }
+        }
+
+        // General IW7 foley notetracks: weap_<w>_<action>[_plr[_fast]] or ps_-stripped <w>_<action>.
+        var body = alias;
+        if (body.StartsWith("weap_", StringComparison.OrdinalIgnoreCase)) body = body[5..];
+        if (body.EndsWith("_plr_fast", StringComparison.OrdinalIgnoreCase)) body = body[..^9] + "_fast";
+        else if (body.EndsWith("_plr", StringComparison.OrdinalIgnoreCase)) body = body[..^4];
+        body = body.Replace("_lg_", "_", StringComparison.OrdinalIgnoreCase);
+
+        if (body.Equals("raise_lmg", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var pfx in new[] { "wpfoly_", "vestgear_" })
+            {
+                var lmgHits = allWavs.Where(p =>
+                    {
+                        var n = Path.GetFileNameWithoutExtension(p);
+                        return n.StartsWith(pfx, StringComparison.OrdinalIgnoreCase)
+                            && (n.Contains("_first_raise", StringComparison.OrdinalIgnoreCase)
+                                || n.Contains("_reload_lift", StringComparison.OrdinalIgnoreCase)
+                                || n.Contains("_empty_lift", StringComparison.OrdinalIgnoreCase));
+                    })
+                    .Order(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
+                if (lmgHits.Length > 0) return lmgHits;
+            }
+        }
+
+        var sep = body.IndexOf('_');
+        if (sep > 0)
+        {
+            var weapon = body[..sep];
+            var action = body[(sep + 1)..];
+            if (action.EndsWith("_l", StringComparison.OrdinalIgnoreCase) || action.EndsWith("_r", StringComparison.OrdinalIgnoreCase))
+                action = action[..^2];
+
+            var weaponCandidates = new List<string> { weapon };
+            if (weapon.Equals("mag", StringComparison.OrdinalIgnoreCase)) weaponCandidates.Add("magnum");
+            else if (weapon.Equals("kbcrb", StringComparison.OrdinalIgnoreCase)) { weaponCandidates.Add("kcrb"); weaponCandidates.Add("crb"); }
+            else if (weapon.Equals("spas12", StringComparison.OrdinalIgnoreCase)) weaponCandidates.Add("spas");
+            foreach (var wav in allWavs)
+            {
+                var fn = Path.GetFileNameWithoutExtension(wav);
+                string? rest = fn.StartsWith("wpfoly_", StringComparison.OrdinalIgnoreCase) ? fn[7..]
+                    : fn.StartsWith("vestgear_", StringComparison.OrdinalIgnoreCase) ? fn[9..] : null;
+                if (rest is null) continue;
+                var idx = rest.IndexOf('_');
+                if (idx <= 0) continue;
+                var stem = rest[..idx];
+                if (!stem.Equals("acog", StringComparison.OrdinalIgnoreCase)
+                    && !weaponCandidates.Contains(stem, StringComparer.OrdinalIgnoreCase))
+                    weaponCandidates.Add(stem);
+            }
+
+            var actionList = new List<string>();
+            void AddAct(string a)
+            {
+                if (string.IsNullOrWhiteSpace(a)) return;
+                if (!actionList.Contains(a, StringComparer.OrdinalIgnoreCase)) actionList.Add(a);
+                if (!a.StartsWith("reload_", StringComparison.OrdinalIgnoreCase))
                 {
-                    foreach (var act in candidates)
+                    var r = "reload_" + a;
+                    if (!actionList.Contains(r, StringComparer.OrdinalIgnoreCase)) actionList.Add(r);
+                }
+                else
+                {
+                    var bare = a[7..];
+                    if (bare.Length > 0 && !actionList.Contains(bare, StringComparer.OrdinalIgnoreCase)) actionList.Add(bare);
+                }
+            }
+
+            AddAct(action);
+            if (action.Contains("ak_", StringComparison.OrdinalIgnoreCase))
+                AddAct(action.Replace("ak_", "akimbo_", StringComparison.OrdinalIgnoreCase));
+            if (action.EndsWith("_ak", StringComparison.OrdinalIgnoreCase))
+            {
+                AddAct("ak_" + action[..^3]);
+                AddAct("akimbo_" + action[..^3]);
+            }
+            if (action.EndsWith("_reg", StringComparison.OrdinalIgnoreCase))
+            {
+                var core = action[..^4];
+                if (core.StartsWith("reload_", StringComparison.OrdinalIgnoreCase)) core = core[7..];
+                AddAct("reg_" + core);
+                AddAct("reload_reg_" + core);
+            }
+            if (action.Contains("first_raise", StringComparison.OrdinalIgnoreCase))
+            {
+                AddAct(action.Replace("first_raise", "firstraise", StringComparison.OrdinalIgnoreCase));
+                AddAct(action.Replace("first_raise", "first_riase", StringComparison.OrdinalIgnoreCase));
+                AddAct("first_pullout");
+            }
+            if (action.Equals("rechamber", StringComparison.OrdinalIgnoreCase))
+            {
+                AddAct("reload_rechamber");
+                AddAct("chamber_empty_fast");
+                AddAct("chamber_empty");
+                AddAct("chamber");
+            }
+            if (action.Length > 3 && action[^3] == '_' && char.IsDigit(action[^2]) && char.IsDigit(action[^1]))
+                AddAct(action[..^3]);
+
+            foreach (var w in weaponCandidates)
+            {
+                foreach (var prefix in new[] { $"wpfoly_{w}_", $"vestgear_{w}_" })
+                {
+                    foreach (var act in actionList)
                     {
                         var hits = allWavs.Where(p => Path.GetFileNameWithoutExtension(p).StartsWith(prefix + act, StringComparison.OrdinalIgnoreCase))
                             .Order(StringComparer.OrdinalIgnoreCase).ToArray();

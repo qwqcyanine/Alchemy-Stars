@@ -267,6 +267,25 @@ public static partial class CodFireSound
                 if (matched.Shots.Length > 0) return matched;
             }
         }
+
+        // Sibling IW7 cache fallback when Saluki's per-weapon sound bank omitted shared fire WAVs (gauss, revolver, tacburst).
+        var cacheRoot = Directory.GetParent(soundDirectory)?.Parent;
+        if (cacheRoot is { Exists: true })
+        {
+            var donor = weaponName.ToLowerInvariant() switch
+            {
+                var n when n.Contains("revolver") => ("iw7_mag_mp", "44mag"),
+                var n when n.Contains("gauss") => ("iw7_m8_mp", "m8"),
+                var n when n.Contains("tacburst") => ("iw7_crdb_mp", "crdb"),
+                _ => ("", "")
+            };
+            if (donor.Item1.Length > 0)
+            {
+                var donorDir = Path.Combine(cacheRoot.FullName, donor.Item1, "sounds");
+                if (Directory.Exists(donorDir))
+                    return DirectIw7Layers(donorDir, donor.Item2, donor.Item2);
+            }
+        }
         return ([], [], [], []);
     }
 

@@ -648,7 +648,7 @@ public static partial class Cw25Lua
                 return pos
             end
 
-            -- IW7 Energy Weapon Tracer (cyan-blue directed energy pulse bolt).
+            -- IW7 Energy Weapon Tracer (instant plasma discharge flash + ultra-fast cyan-blue bolt synced with hitscan impact).
             do
                 local EFFECT = {}
                 function EFFECT:Init(data)
@@ -658,9 +658,9 @@ public static partial class Cw25Lua
                     self.Length = diff:Length()
                     if self.Length < 1 then self.DieTime = 0 return end
                     self.Dir = diff / self.Length
-                    self.Speed = 10500
-                    self.SegLen = math.Clamp(self.Length * 0.42, 110, 320)
-                    self.Life = math.Clamp(self.Length / self.Speed, 0.035, 0.22)
+                    self.Speed = 62000
+                    self.SegLen = math.Clamp(self.Length * 0.68, 220, 620)
+                    self.Life = math.Clamp(self.Length / self.Speed, 0.022, 0.06)
                     self.StartTime = UnPredictedCurTime()
                     self.DieTime = self.StartTime + self.Life
                     self:SetRenderBoundsWS(self.StartPos, self.EndPos)
@@ -671,22 +671,28 @@ public static partial class Cw25Lua
                 function EFFECT:Render()
                     if not self.Dir then return end
                     local frac = math.Clamp((UnPredictedCurTime() - self.StartTime) / self.Life, 0, 1)
-                    local headDist = self.Length * frac
+                    local flash = (1 - frac) * (1 - frac)
+                    if flash > 0.02 then
+                        render.SetMaterial(beamMat)
+                        render.DrawBeam(self.StartPos, self.EndPos, 3.4 * (1 - frac * 0.5), 0, 1, Color(45, 190, 255, math.Round(175 * flash)))
+                    end
+                    local startLead = math.min(self.Length, 320)
+                    local headDist = Lerp(frac, startLead, self.Length)
                     local tailDist = math.max(0, headDist - self.SegLen)
                     local p0 = self.StartPos + self.Dir * tailDist
                     local p1 = self.StartPos + self.Dir * headDist
-                    local fade = 1 - frac * 0.35
+                    local fade = 1 - frac * 0.45
                     render.SetMaterial(beamMat)
-                    render.DrawBeam(p0, p1, 6.2, 0, 1, Color(35, 175, 255, math.Round(235 * fade)))
+                    render.DrawBeam(p0, p1, 6.0, 0, 1, Color(35, 175, 255, math.Round(240 * fade)))
                     render.SetMaterial(coreMat)
-                    render.DrawBeam(p0, p1, 2.4, 0, 1, Color(215, 248, 255, math.Round(255 * fade)))
+                    render.DrawBeam(p0, p1, 2.3, 0, 1, Color(215, 248, 255, math.Round(255 * fade)))
                     render.SetMaterial(glowMat)
-                    render.DrawSprite(p1, 13, 13, Color(90, 220, 255, math.Round(210 * fade)))
+                    render.DrawSprite(p1, 12, 12, Color(90, 220, 255, math.Round(210 * fade)))
                 end
                 effects.Register(EFFECT, "cod_iw7_energy_tracer")
             end
 
-            -- IW7 Ballistic Weapon Tracer (sleek high-velocity UNSA warm orange-gold streak).
+            -- IW7 Ballistic Weapon Tracer (ultra-high-velocity UNSA warm orange-gold streak synced with hitscan impact).
             do
                 local EFFECT = {}
                 function EFFECT:Init(data)
@@ -696,9 +702,9 @@ public static partial class Cw25Lua
                     self.Length = diff:Length()
                     if self.Length < 1 then self.DieTime = 0 return end
                     self.Dir = diff / self.Length
-                    self.Speed = 12800
-                    self.SegLen = math.Clamp(self.Length * 0.34, 90, 240)
-                    self.Life = math.Clamp(self.Length / self.Speed, 0.028, 0.18)
+                    self.Speed = 56000
+                    self.SegLen = math.Clamp(self.Length * 0.58, 180, 480)
+                    self.Life = math.Clamp(self.Length / self.Speed, 0.018, 0.052)
                     self.StartTime = UnPredictedCurTime()
                     self.DieTime = self.StartTime + self.Life
                     self:SetRenderBoundsWS(self.StartPos, self.EndPos)
@@ -709,17 +715,18 @@ public static partial class Cw25Lua
                 function EFFECT:Render()
                     if not self.Dir then return end
                     local frac = math.Clamp((UnPredictedCurTime() - self.StartTime) / self.Life, 0, 1)
-                    local headDist = self.Length * frac
+                    local startLead = math.min(self.Length, 280)
+                    local headDist = Lerp(frac, startLead, self.Length)
                     local tailDist = math.max(0, headDist - self.SegLen)
                     local p0 = self.StartPos + self.Dir * tailDist
                     local p1 = self.StartPos + self.Dir * headDist
-                    local fade = 1 - frac * 0.4
+                    local fade = 1 - frac * 0.45
                     render.SetMaterial(beamMat)
-                    render.DrawBeam(p0, p1, 3.6, 0, 1, Color(255, 145, 35, math.Round(215 * fade)))
+                    render.DrawBeam(p0, p1, 3.5, 0, 1, Color(255, 145, 35, math.Round(225 * fade)))
                     render.SetMaterial(coreMat)
                     render.DrawBeam(p0, p1, 1.4, 0, 1, Color(255, 238, 185, math.Round(245 * fade)))
                     render.SetMaterial(glowMat)
-                    render.DrawSprite(p1, 7, 7, Color(255, 185, 80, math.Round(170 * fade)))
+                    render.DrawSprite(p1, 7, 7, Color(255, 185, 80, math.Round(175 * fade)))
                 end
                 effects.Register(EFFECT, "cod_iw7_ballistic_tracer")
             end
@@ -987,14 +994,18 @@ public static partial class Cw25Lua
         if (rechamberBase is not null && weapon.Sequences.TryGetValue(rechamberBase, out var rechamInfo) && rechamInfo.Frames > 0)
             fireDelay = MathF.Max(fireDelay, (5f + rechamInfo.Frames * 0.78f) / Fps);
         var rawDamage = weapon.CodStats?.Damage.FirstOrDefault(d => d > 0) is > 0 and var d0 ? d0 : (isShotgun ? 14 : isSniper ? 75 : 30);
-        var damage = isLauncher && rawDamage <= 35
-            ? launcherKind switch { "rocket" => 230, "plasma" => 195, "bio" => 170, _ => 185 }
-            : rawDamage;
+        var damage = isLongshotHybrid ? 110
+            : isLauncher && rawDamage <= 35
+                ? launcherKind switch { "rocket" => 230, "plasma" => 195, "bio" => 170, _ => 185 }
+                : rawDamage;
         var hipSpread = weapon.CodStats is { HipSpreadMax: > 0 } h ? Math.Clamp(h.HipSpreadMax * 0.006f, 0.015f, 0.12f) : (isPistol ? 0.032f : 0.045f);
-        var aimSpread = weapon.CodStats is { AdsSpread: > 0 and var adsSp } ? Math.Clamp(adsSp, 0.001f, 0.03f) : (isShotgun ? 0.025f : isSniper ? 0.001f : 0.004f);
+        var aimSpread = isLongshotHybrid ? 0.001f
+            : isShotgun ? 0.014f
+            : weapon.CodStats is { AdsSpread: > 0 and var adsSp } ? Math.Clamp(adsSp, 0.001f, 0.03f) : (isSniper ? 0.001f : 0.004f);
         var recoil = weapon.CodStats is { RecoilVertical: > 0 } rv ? Math.Clamp(rv.RecoilVertical * 0.02f, 0.4f, 3.5f) : (isSniper ? 2.2f : 1.05f);
         var clipSize = defaultMag ?? (weapon.CodStats?.ClipSize is > 0 and var cs ? cs : (isLauncher ? 1 : isShotgun ? 8 : isSniper ? 5 : isPistol ? 15 : 30));
-        var shots = weapon.CodStats?.ShotCount is > 1 and var sc ? sc : (isShotgun ? 8 : 1);
+        var shots = isShotgun ? (weapon.CodStats?.ShotCount is > 1 and var sc ? sc : 8) : 1;
+        var clumpSpreadLine = isShotgun ? $"\nSWEP.ClumpSpread = {Num(rechamberBase is not null ? 0.045f : 0.055f)}" : "";
         var penMod = PenModOf(weapon.CodStats, weapon.CodStats?.PenetrateMult is > 0 and var pm ? pm : 1f);
         var rangeInches = !isLauncher && weapon.CodStats?.RangeM.FirstOrDefault(r => r > 0) is > 0 and var r0 ? r0 * 39.37f : (float?)null;
         var dMin = weapon.CodStats?.Damage.LastOrDefault(d => d > 0) ?? 0;
@@ -1243,11 +1254,14 @@ public static partial class Cw25Lua
         var akimboBlock = weapon.Akimbo is { } akSpec ? BuildAkimboLua(weapon, akSpec) : "";
         var reserveGive = Math.Max(clipSize, weapon.CodStats?.MaxAmmo is > 0 and var ma ? ma : clipSize * 2);
         var launcherBlock = isLauncher ? BuildLauncherLua(launcherKind, blastRadius, reserveGive) : "";
+        var hybridBulletLine = isLongshotHybrid
+            ? "    if not (self.dt and self.dt.State == CW_AIMING) then damage = 28; clumpSpread = 0.048; bullets = 6 else curCone = 0.001; clumpSpread = 0; bullets = 1 end\n"
+            : "";
         var rechamberBlock = rechamberBase is not null && !isLauncher
             ? $$"""
 
                 function SWEP:FireBullet(damage, curCone, clumpSpread, bullets)
-                    if self.BaseClass and self.BaseClass.FireBullet then
+                {{hybridBulletLine}}    if self.BaseClass and self.BaseClass.FireBullet then
                         self.BaseClass.FireBullet(self, damage, curCone, clumpSpread, bullets)
                     end
                     if self.CodAkimbo or self:Clip1() <= 1 then return end
@@ -1401,7 +1415,7 @@ public static partial class Cw25Lua
             SWEP.VelocitySensitivity = 1.6
             SWEP.MaxSpreadInc = 0.055
             SWEP.SpreadPerShot = 0.007
-            SWEP.SpreadCooldown = 0.13
+            SWEP.SpreadCooldown = 0.13{{{clumpSpreadLine}}}
             SWEP.Shots = {{{shots}}}
             SWEP.Damage = {{{damage}}}
             SWEP.CanPenetrate = {{{(isLauncher ? "false" : "true")}}}

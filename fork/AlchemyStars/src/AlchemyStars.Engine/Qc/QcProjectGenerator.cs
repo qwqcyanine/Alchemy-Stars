@@ -880,10 +880,14 @@ public static partial class QcProjectGenerator
     public static string? EventLine(string note, int frame, string sequence, ref bool checkpointSeen)
     {
         note = note.Trim();
-        if (note.StartsWith("ps_", StringComparison.OrdinalIgnoreCase)) note = note[3..];
-        if (note.Contains("wfoly", StringComparison.OrdinalIgnoreCase)
+        var hadPsPrefix = note.StartsWith("ps_", StringComparison.OrdinalIgnoreCase);
+        if (hadPsPrefix) note = note[3..].Trim();
+        if ((hadPsPrefix && note.Length > 0 && !note.Equals("snd_none", StringComparison.OrdinalIgnoreCase))
+            || note.Contains("wfoly", StringComparison.OrdinalIgnoreCase)
             || note.Contains("wpfoly", StringComparison.OrdinalIgnoreCase)
-            || (note.StartsWith("weap_", StringComparison.OrdinalIgnoreCase) && note.EndsWith("_plr", StringComparison.OrdinalIgnoreCase)))
+            || note.StartsWith("vestgear_", StringComparison.OrdinalIgnoreCase)
+            || note.StartsWith("weap_", StringComparison.OrdinalIgnoreCase)
+            || note.StartsWith("wp_e_", StringComparison.OrdinalIgnoreCase))
             return $"{{ event 5004 {frame} \"{note}\" }}";
         var hand = IkHand().Match(note);
         if (hand.Success)
@@ -951,7 +955,7 @@ public static partial class QcProjectGenerator
             // CoD clips carry the foley of every magazine variant (inspect has plain + smag + xmag); keep this sequence's own.
             var variant = QcAttachments.VariantOf(sequence);
             foreach (var (note, frame) in animation.NotificationTracks
-                .SelectMany(track => Frames(track.KeyFrameBuffer).Select(value => (track.Name, Frame: (int)MathF.Round(value * scale))))
+                .SelectMany(track => Frames(track.KeyFrameBuffer).Select(value => (Name: track.Name ?? "", Frame: (int)MathF.Round(value * scale))))
                 .Where(item => !item.Name.Contains("wfoly", StringComparison.OrdinalIgnoreCase) || QcAttachments.VariantOf(item.Name) == variant)
                 .OrderBy(item => item.Frame))
                 if (EventLine(note, frame, sequence, ref checkpoint) is { } line)
