@@ -288,7 +288,7 @@ public static partial class QcProjectGenerator
                 }
                 foreach (var line in eventLines) body.AppendLine("\t" + line);
                 // ads_in/ads_out carry the ADS move themselves; aim_offset on top would apply it twice (akilo47 layers_noaim).
-                if (!hasCwBakedGripSeqs)
+                if (!isCw25)
                 {
                     body.AppendLine(useMw && !adsInHeld && name is "ads_in" or "ads_out" ? "\t$include \"macros/layers_noaim.qc\"" : "\t$include \"macros/layers.qc\"");
                     // Full-length touch rules even where CoD frees the hand (ik_out/ik_in): Source stores the wrist relative to
@@ -716,9 +716,9 @@ public static partial class QcProjectGenerator
                 .Select(item => (item.Token, Icon: AttachmentIcon(request.IconDirectory, item.Part.FilePath, Path.Combine(output, "materials"), $"{materials.TrimEnd('/')}/icons/{item.Token}")))
                 .Where(item => item.Icon is not null).ToDictionary(item => item.Token, item => item.Icon!);
             var pack = AttachmentPackParts(output, request.Target);
-            HashSet<string>? allowedPackClasses = codStats?.AllowedViewModels is { } avms
+            HashSet<string>? allowedPackClasses = codStats?.AllowedViewModels is { Length: > 0 } avms
                 ? avms.Select(AttachmentPackClass).ToHashSet(StringComparer.OrdinalIgnoreCase)
-                : null;
+                : InferAllowedPackClassesFromStats(codStats, weaponName);
             if (allowedPackClasses is not null)
                 pack = pack.Where(p => allowedPackClasses.Contains(p.Class)).ToList();
             notes.Add(pack.Count == 0 ? "CoD attachment pack: none next to the output (generate the pack first)" : $"CoD attachment pack: {pack.Count} parts");
@@ -750,8 +750,9 @@ public static partial class QcProjectGenerator
                 var cwPack = Cw25AttachmentPackParts(output);
                 if (allowedPackClasses is not null)
                     cwPack = cwPack.Where(p => allowedPackClasses.Contains(p.Class)).ToList();
+                cwPack = NormalizeCw25MuzzleSelection(cwPack, codStats, weaponName);
                 if (cwPack.Count > 0) notes.Add($"CoD attachment pack (CW 2.5): {cwPack.Count} parts");
-                if (gripLayers.Contains("grip_vert_offset"))
+                if (gripLayers.Contains("grip_vert_offset") || cwSequences.ContainsKey("idle_grip"))
                 {
                     foreach (var gp in cwPack.Where(p => p.Category == "grips"))
                         codGripPoses.TryAdd(gp.Class, "grip_vert_offset");
@@ -777,8 +778,8 @@ public static partial class QcProjectGenerator
                 var ironReticle = (Directory.Exists(Path.Combine(output, "materials"))
                     && Directory.EnumerateFiles(Path.Combine(output, "materials"), "*.vmt", SearchOption.AllDirectories)
                         .Select(Path.GetFileNameWithoutExtension)
-                        .Any(name => name is not null && BuiltInHoloGlass().IsMatch(name) && !name.Contains("scope", StringComparison.OrdinalIgnoreCase)))
-                    || (!isSniperClass && (bones.Contains("tag_reticle_invis") || bones.Contains("tag_glass_hip")));
+                        .Any(name => name is not null && ((BuiltInHoloGlass().IsMatch(name) && !name.Contains("scope", StringComparison.OrdinalIgnoreCase)) || (!isSniperClass && name.Contains("scope_glass", StringComparison.OrdinalIgnoreCase)))))
+                    || (!isSniperClass && bones.Contains("tag_reticle_invis"));
                 if (ironReticle) notes.Add("CW 2.5: built-in holo iron sight, drawing the IW7 reflex dot");
                 var integratedM203 = (codStats?.Attachments?.Contains("glarclassic", StringComparer.OrdinalIgnoreCase) == true
                     || weaponName.Contains("arclassic", StringComparison.OrdinalIgnoreCase))
@@ -1067,7 +1068,8 @@ public static partial class QcProjectGenerator
                 eyeDist = isVmhPart ? adsReticle.X * 0.74f : (isMagnified ? adsReticle.X * 0.71f : adsReticle.X);
             }
             var targetReticle = new Vector3(eyeDist, 0, 0);
-            var targetQ = opticAdsSmd is not null && BoneInView(opticAdsSmd, part.Mount) is { } am ? am.Q : mountPose.Q;
+            var fallbackAdsQ = File.Exists(adsSmd) && BoneInView(adsSmd, part.Mount) is { } baseAdsMount ? baseAdsMount.Q : Quaternion.Identity;
+            var targetQ = opticAdsSmd is not null && BoneInView(opticAdsSmd, part.Mount) is { } am ? am.Q : fallbackAdsQ;
             result[part.AimKey] = SolveCwSightFromPoses((reticleInView, mountPose.Q), (targetReticle, targetQ));
         }
         return result;
@@ -1230,16 +1232,82 @@ public static partial class QcProjectGenerator
     private static string? FindOpticAdsSmd(string animsDir, string className, string mount)
     {
         var low = (className + "_" + mount).ToLowerInvariant();
-        string? suffix = low.Contains("acog") ? "acog"
-            : low.Contains("elo") ? "elo"
-            : low.Contains("vmh") || low.Contains("hybrid") ? "hybrid"
-            : low.Contains("thermal") || low.Contains("therm") ? "thermal"
-            : low.Contains("phase") ? "phase"
-            : low.Contains("reflex") ? "reflex"
-            : null;
-        if (suffix is null) return null;
-        var candidate = Path.Combine(animsDir, $"ads_up_{suffix}.smd");
-        return File.Exists(candidate) ? candidate : null;
+        string[] suffixes = low.Contains("acog") ? ["acog"]
+            : low.Contains("elo") ? ["elo"]
+            : low.Contains("vmh") || low.Contains("hybrid") ? ["hybrid", "vmh"]
+            : low.Contains("thermal") || low.Contains("therm") ? ["thermal"]
+            : low.Contains("phase") ? ["phase"]
+            : low.Contains("reflex") ? ["reflex"]
+            : [];
+        foreach (var suffix in suffixes)
+        {
+            var candidate = Path.Combine(animsDir, $"ads_up_{suffix}.smd");
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
+    }
+
+    private static HashSet<string>? InferAllowedPackClassesFromStats(Cod20Stats.Weapon? codStats, string weaponName)
+    {
+        if (codStats?.Attachments is not { Length: > 0 } atts) return null;
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var wpn = (codStats.Name + "_" + weaponName).ToLowerInvariant();
+        var isEnergy = atts.Any(a => a.Contains("reflect", StringComparison.OrdinalIgnoreCase) || a.Contains("fusion", StringComparison.OrdinalIgnoreCase))
+            || wpn.Contains("lmg03") || wpn.Contains("sdflmg") || wpn.Contains("sdfar") || wpn.Contains("fmg") || wpn.Contains("ake")
+            || wpn.Contains("rvn") || wpn.Contains("erad") || wpn.Contains("sdfshotty") || wpn.Contains("sonic") || wpn.Contains("emc") || wpn.Contains("nrg");
+        foreach (var raw in atts)
+        {
+            var a = raw.ToLowerInvariant();
+            if (a.StartsWith("reflex")) set.Add("att_cod_reflex_base");
+            else if (a.StartsWith("elo")) set.Add("att_cod_elosight");
+            else if (a.StartsWith("phase")) set.Add("att_cod_phasetracker");
+            else if (a.StartsWith("thermal")) set.Add("att_cod_thermalhybrid");
+            else if (a.StartsWith("acog")) set.Add(a.Contains("noalt") ? "att_cod_acogdigital_sniper" : "att_cod_acogdigital");
+            else if (a.StartsWith("hybrid") || a.StartsWith("vmh")) set.Add(a.Contains("noalt") ? "att_cod_vmh_noalt" : "att_cod_vmh");
+            else if (a.Contains("silencer") || a.Contains("suppressor"))
+                set.Add(PickPreferredCw25Suppressor(wpn, codStats.WeapClass, isEnergy));
+            else if (a.StartsWith("grip") && !a.StartsWith("griphide"))
+            {
+                var cls = (codStats.WeapClass ?? "").ToLowerInvariant();
+                set.Add(wpn.Contains("ar57") ? "att_cod_ar57_foregrip"
+                    : wpn.Contains("sdfar") ? "att_cod_sdfar_foregrip"
+                    : cls is "smg" or "spread" ? "att_cod_foregrip_3"
+                    : cls == "mg" ? "att_cod_foregrip_4"
+                    : "att_cod_foregrip_2");
+            }
+        }
+        if (wpn.Contains("ba50") || wpn.Contains("dbl50")) set.Add("att_cod_dbl50_scope");
+        else if (wpn.Contains("kbs")) set.Add("att_cod_kbsniper_scope");
+        else if (wpn.Contains("cheytac") || wpn.Contains("m200")) set.Add("att_cod_m200_scope");
+        else if (wpn.Contains("iw7_m8")) set.Add("att_cod_m8garandscope");
+        else if (wpn.Contains("longshot")) set.Add("att_cod_shotgun_sniper_scope");
+        else if (wpn.Contains("iw7_m1")) set.Add("att_cod_m1_legendary_scope");
+        else if (wpn.Contains("iw7_vr")) set.Add("att_cod_vr_rifle_scope_mp");
+        return set.Count > 0 ? set : null;
+    }
+
+    private static string PickPreferredCw25Suppressor(string wpn, string? weapClass, bool isEnergy)
+    {
+        if (wpn.Contains("crdb")) return "att_cod_crdb_silencer";
+        if (isEnergy) return "att_cod_suppressor_energy_1";
+        if (wpn.Contains("iw7_m1")) return "att_cod_suppressor_m1";
+        var cls = (weapClass ?? "").ToLowerInvariant();
+        if (cls == "pistol") return "att_cod_suppressor_1";
+        if (cls is "smg" or "spread") return "att_cod_suppressor_5";
+        return "att_cod_suppressor_4";
+    }
+
+    private static List<Cw25PackPart> NormalizeCw25MuzzleSelection(List<Cw25PackPart> cwPack, Cod20Stats.Weapon? codStats, string weaponName)
+    {
+        var muzzles = cwPack.Where(p => p.Category.Equals("muzzles", StringComparison.OrdinalIgnoreCase)).ToList();
+        if (muzzles.Count <= 1) return cwPack;
+        var wpn = ((codStats?.Name ?? "") + "_" + weaponName).ToLowerInvariant();
+        var isEnergy = (codStats?.Attachments?.Any(a => a.Contains("reflect", StringComparison.OrdinalIgnoreCase) || a.Contains("fusion", StringComparison.OrdinalIgnoreCase)) == true)
+            || wpn.Contains("lmg03") || wpn.Contains("sdflmg") || wpn.Contains("sdfar") || wpn.Contains("fmg") || wpn.Contains("ake")
+            || wpn.Contains("rvn") || wpn.Contains("erad") || wpn.Contains("sdfshotty") || wpn.Contains("sonic") || wpn.Contains("emc") || wpn.Contains("nrg");
+        var preferred = PickPreferredCw25Suppressor(wpn, codStats?.WeapClass, isEnergy);
+        var chosen = muzzles.FirstOrDefault(m => m.Class.Equals(preferred, StringComparison.OrdinalIgnoreCase)) ?? muzzles[0];
+        return cwPack.Where(p => !p.Category.Equals("muzzles", StringComparison.OrdinalIgnoreCase) || p.Class.Equals(chosen.Class, StringComparison.OrdinalIgnoreCase)).ToList();
     }
 
     private static Vector3? SmdBoundsCenter(string smd)
@@ -2141,10 +2209,11 @@ public static partial class QcProjectGenerator
         var model = CastReader.Load(castPath).RootNodes.SelectMany(DescendantsAndSelf).OfType<ModelNode>().SingleOrDefault();
         if (model is null) return false;
         var bones = (model.Skeleton?.Bones ?? []).Select(b => b.Name ?? "").ToArray();
+        bool hasNonAccOn = false, hasAccOn = false, hasAccOff = false;
         foreach (var mesh in model.Meshes)
         {
             var mat = mesh.Material?.Name ?? "";
-            if (!mat.Contains("accessories", StringComparison.OrdinalIgnoreCase)) continue;
+            var isAcc = mat.Contains("accessories", StringComparison.OrdinalIgnoreCase);
             var indices = mesh.VertexWeightBoneBuffer switch
             {
                 CastArrayProperty<byte> v => v.Values.Select(x => (int)x).ToArray(),
@@ -2157,9 +2226,20 @@ public static partial class QcProjectGenerator
             for (var i = 0; i < indices.Length; i++)
                 if ((weights is null || (i < weights.Count && weights[i] > 0)) && (uint)indices[i] < (uint)bones.Length)
                     weighted.Add(bones[indices[i]]);
-            if (sightBones is not null ? weighted.Any(sightBones.Contains) : IsIronSight(weighted)) return true;
+            if (weighted.Count == 0 || (sightBones is not null && !weighted.Any(sightBones.Contains))) continue;
+            if (IsIronSightOn(weighted))
+            {
+                if (isAcc) hasAccOn = true;
+                else hasNonAccOn = true;
+            }
+            else if (IsIronSightOff(weighted) && isAcc)
+            {
+                hasAccOff = true;
+            }
         }
-        return false;
+        // Only split into rail_laser when a distinct PEQ laser shifts between top (sight_on) and side (sight_off) alongside a separate iron-sight mesh (e.g. NV4).
+        // Weapons like Titan (lmg03, no sight_off accessory) or Karma-45 (crb, iron sight itself uses *_accessories_camo) keep their full iron sight intact.
+        return hasNonAccOn && hasAccOn && hasAccOff;
     }
 
     private static Vector3 SkeletonBoneInRoot(Skeleton skeleton, string boneName)

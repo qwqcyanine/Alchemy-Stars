@@ -242,7 +242,8 @@ public static partial class Cw25Lua
 
             foreach (var part in packGroup)
             {
-                attachmentModels.AppendLine($"        [\"{part.Class}\"] = {{model = \"models/cod_attachments/{part.Class}.mdl\", bone = \"{part.Mount}\", pos = Vector(0, 0, 0), angle = Angle(0, 0, 0), size = Vector(1, 1, 1)}},");
+                var animFlag = part.Class.Contains("vmh", StringComparison.OrdinalIgnoreCase) ? ", animated = true" : "";
+                attachmentModels.AppendLine($"        [\"{part.Class}\"] = {{model = \"models/cod_attachments/{part.Class}.mdl\", bone = \"{part.Mount}\", pos = Vector(0, 0, 0), angle = Angle(0, 0, 0), size = Vector(1, 1, 1){animFlag}}},");
             }
         }
 
@@ -537,7 +538,44 @@ public static partial class Cw25Lua
             }
         }
         if (codMagAtts.Count > 0) slots.Add(("Magazine", codMagAtts, null));
-        if (weapon.IntegratedM203) slots.Add(("40MM", ["40mm_smoke", "40mm_buckshot"], null));
+        if (weapon.IntegratedM203)
+        {
+            var ugblAttName = $"att_{id}_ugbl";
+            attsLua.AppendLine("do")
+                .AppendLine("    local att = {}")
+                .AppendLine($"    att.name = \"{ugblAttName}\"")
+                .AppendLine("    att.displayName = \"Integrated 40MM GL\"")
+                .AppendLine("    att.displayNameShort = \"40MM GL\"")
+                .AppendLine("    att.isGrenadeLauncher = true")
+                .AppendLine("    att.isBG = true")
+                .AppendLine("    if CLIENT then")
+                .AppendLine("        att.displayIcon = surface.GetTextureID(\"atts/m203\")")
+                .AppendLine("        att.description = {")
+                .AppendLine("            [1] = {t = \"Built-in 40MM underbarrel grenade launcher.\", c = CustomizableWeaponry.textColors.POSITIVE},")
+                .AppendLine("            [2] = {t = \"Press [E + RMB] to toggle GL mode. Tap slot key to cycle 40MM HE / Buckshot / Smoke.\", c = CustomizableWeaponry.textColors.POSITIVE}")
+                .AppendLine("        }")
+                .AppendLine("    end")
+                .AppendLine("    function att:attachFunc()")
+                .AppendLine("        self.ActiveAttachments = self.ActiveAttachments or {}")
+                .AppendLine("        self.ActiveAttachments[\"md_m203\"] = true")
+                .AppendLine("    end")
+                .AppendLine("    function att:detachFunc()")
+                .AppendLine("        self.ActiveAttachments = self.ActiveAttachments or {}")
+                .AppendLine($"        self.ActiveAttachments[\"{ugblAttName}\"] = true")
+                .AppendLine("        self.ActiveAttachments[\"md_m203\"] = true")
+                .AppendLine("        if self.Attachments then")
+                .AppendLine("            for _, cat in pairs(self.Attachments) do")
+                .AppendLine($"                if cat.atts and cat.atts[1] == \"{ugblAttName}\" then cat.last = 1 end")
+                .AppendLine("            end")
+                .AppendLine("        end")
+                .AppendLine("        if SERVER and CustomizableWeaponry and CustomizableWeaponry.grenadeTypes and CustomizableWeaponry.grenadeTypes.cycleGrenades then")
+                .AppendLine("            CustomizableWeaponry.grenadeTypes.cycleGrenades(self)")
+                .AppendLine("        end")
+                .AppendLine("    end")
+                .AppendLine("    CustomizableWeaponry:registerAttachment(att)")
+                .AppendLine("end\n");
+            slots.Add(("40MM", [ugblAttName], null));
+        }
         if (weapon.Akimbo is { } akimbo)
         {
             var akimboAttName = $"att_{id}_akimbo";
@@ -619,12 +657,332 @@ public static partial class Cw25Lua
             maxsplash = 8
         })
 
+        local codKindCache = {}
+        local function codResolveWeaponKind(wepClass, wepObj)
+            if wepClass and codKindCache[wepClass] ~= nil then
+                return codKindCache[wepClass]
+            end
+            local tbl = (istable(wepObj) and wepObj)
+                or (IsEntity(wepObj) and IsValid(wepObj) and wepObj)
+                or (wepClass and weapons.GetStored(wepClass))
+            local cls = tostring(wepClass or (tbl and tbl.ClassName) or (IsEntity(wepObj) and IsValid(wepObj) and wepObj:GetClass()) or "")
+            local isIw7 = (tbl and (tbl.CodIW7 or tbl.CodEnergy)) or string.StartWith(cls, "cw_iw7_")
+            local kind = 0
+            if isIw7 then
+                local isEnergy = tbl and tbl.CodEnergy and true or false
+                local isMulti = tbl and (tbl.Shots or 1) > 1
+                if isEnergy then
+                    kind = isMulti and 4 or 2
+                else
+                    kind = isMulti and 3 or 1
+                end
+            end
+            if cls ~= "" and weapons.GetStored(cls) then
+                codKindCache[cls] = kind
+            end
+            return kind
+        end
+
+        local function installCodPhysBulletCallback()
+            if not (CustomizableWeaponry and CustomizableWeaponry.callbacks and CustomizableWeaponry.callbacks.addNew) then return end
+            if CustomizableWeaponry._codFinalizePhysCallbackInstalled then return end
+            CustomizableWeaponry._codFinalizePhysCallbackInstalled = true
+            CustomizableWeaponry.callbacks:addNew("finalizePhysicalBullet", "CodIW7FinalizePhysBullet", function(wep, bullet)
+                local kind = codResolveWeaponKind(bullet and bullet.weapon, wep)
+                if kind == 2 or kind == 4 then
+                    bullet.isTracer = true
+                end
+            end)
+        end
+        installCodPhysBulletCallback()
+        hook.Add("Initialize", "CodIW7PhysBulletSharedInit", installCodPhysBulletCallback)
+
         if CLIENT then
             language.Add("CodEnergyCell_ammo", "Energy Cells")
 
             local beamMat = Material("effects/laser1")
             local coreMat = Material("trails/laser")
             local glowMat = Material("sprites/light_glow02_add")
+            local COD_MUZZLE_BLEND = 384
+            local codParticleEmitter
+            local codArrivalBolts = {}
+
+            local function getCodEmitter(pos)
+                if not IsValid(codParticleEmitter) then
+                    codParticleEmitter = ParticleEmitter(pos or EyePos(), false)
+                else
+                    codParticleEmitter:SetPos(pos or EyePos())
+                end
+                return codParticleEmitter
+            end
+
+            local function spawnCodEnergyImpact(hitPos, hitNormal)
+                if not hitPos then return end
+                local nrm = hitNormal or Vector(0, 0, 1)
+                local em = getCodEmitter(hitPos)
+                if IsValid(em) then
+                    local flash = em:Add("sprites/light_glow02_add", hitPos + nrm * 1.5)
+                    if flash then
+                        flash:SetDieTime(0.075)
+                        flash:SetStartAlpha(235)
+                        flash:SetEndAlpha(0)
+                        flash:SetStartSize(6)
+                        flash:SetEndSize(22)
+                        flash:SetColor(75, 220, 255)
+                    end
+                    for i = 1, 7 do
+                        local sp = em:Add("effects/spark", hitPos + nrm * 1.2)
+                        if sp then
+                            local dir = (nrm + VectorRand() * 0.85):GetNormalized()
+                            sp:SetVelocity(dir * math.Rand(95, 240))
+                            sp:SetGravity(Vector(0, 0, -280))
+                            sp:SetCollide(true)
+                            sp:SetBounce(0.55)
+                            sp:SetDieTime(math.Rand(0.11, 0.22))
+                            sp:SetStartAlpha(255)
+                            sp:SetEndAlpha(0)
+                            sp:SetStartSize(2.3)
+                            sp:SetEndSize(0.4)
+                            sp:SetStartLength(9)
+                            sp:SetEndLength(2)
+                            sp:SetColor(55, 210, 255)
+                        end
+                    end
+                end
+            end
+
+            local function emitCodInFlightWake(headPos, norm, kind, bullet, now)
+                if now < (bullet._codNextWake or 0) then return end
+                local isEnergy = (kind == 2 or kind == 4)
+                bullet._codNextWake = now + (isEnergy and 0.013 or 0.02)
+                local em = getCodEmitter(headPos)
+                if not IsValid(em) then return end
+                local p = em:Add(isEnergy and "effects/spark" or "sprites/light_glow02_add", headPos - norm * math.Rand(4, 24))
+                if p then
+                    p:SetVelocity(VectorRand() * (isEnergy and 26 or 12) - norm * (isEnergy and 40 or 20))
+                    p:SetDieTime(isEnergy and 0.085 or 0.055)
+                    p:SetStartAlpha(isEnergy and 205 or 135)
+                    p:SetEndAlpha(0)
+                    p:SetStartSize(isEnergy and 3.0 or 2.0)
+                    p:SetEndSize(0)
+                    if isEnergy then
+                        p:SetStartLength(7)
+                        p:SetEndLength(1)
+                        p:SetColor(65, 215, 255)
+                    else
+                        p:SetColor(255, 175, 70)
+                    end
+                end
+            end
+
+            local function codTracerBlend(bullet, pos)
+                local offset = bullet.tracerOffset
+                if not offset or not bullet.initialShotPosition then return end
+                local travelled = pos:Distance(bullet.initialShotPosition)
+                if travelled >= COD_MUZZLE_BLEND then return end
+                local weight = 1 - travelled / COD_MUZZLE_BLEND
+                pos.x = pos.x + offset.x * weight
+                pos.y = pos.y + offset.y * weight
+                pos.z = pos.z + offset.z * weight
+            end
+
+            local function drawCodBoltSegment(tailPos, headPos, kind, fade)
+                local isEnergy = (kind == 2 or kind == 4)
+                local scale = (kind == 3 or kind == 4) and 0.68 or 1.0
+                if isEnergy then
+                    render.SetMaterial(beamMat)
+                    render.DrawBeam(tailPos, headPos, 10.2 * scale, 0, 1, Color(20, 150, 255, math.Round(215 * fade)))
+                    render.DrawBeam(tailPos, headPos, 5.5 * scale, 0, 1, Color(70, 215, 255, math.Round(245 * fade)))
+                    render.SetMaterial(coreMat)
+                    render.DrawBeam(tailPos, headPos, 2.4 * scale, 0, 1, Color(230, 252, 255, math.Round(255 * fade)))
+                    render.SetMaterial(glowMat)
+                    render.DrawSprite(headPos, 21 * scale, 21 * scale, Color(45, 195, 255, math.Round(210 * fade)))
+                    render.DrawSprite(headPos, 9 * scale, 9 * scale, Color(235, 253, 255, math.Round(255 * fade)))
+                else
+                    render.SetMaterial(beamMat)
+                    render.DrawBeam(tailPos, headPos, 4.6 * scale, 0, 1, Color(255, 138, 28, math.Round(220 * fade)))
+                    render.SetMaterial(coreMat)
+                    render.DrawBeam(tailPos, headPos, 1.7 * scale, 0, 1, Color(255, 242, 195, math.Round(250 * fade)))
+                    render.SetMaterial(glowMat)
+                    render.DrawSprite(headPos, 11 * scale, 11 * scale, Color(255, 180, 75, math.Round(195 * fade)))
+                    render.DrawSprite(headPos, 5 * scale, 5 * scale, Color(255, 248, 220, math.Round(245 * fade)))
+                end
+            end
+
+            local scratchHead, scratchTail = Vector(), Vector()
+            local function renderCodArrivalBolts(now)
+                local n = #codArrivalBolts
+                if n == 0 then return end
+                local w = 1
+                for r = 1, n do
+                    local b = codArrivalBolts[r]
+                    local frac = (now - b.t0) / b.life
+                    if frac < 1 then
+                        frac = math.max(frac, 0)
+                        local startLead = math.min(b.len, b.segLen * 0.65)
+                        local headDist = Lerp(frac, startLead, b.len)
+                        local tailDist = math.max(0, headDist - b.segLen)
+                        scratchTail.x = b.sx + b.dx * tailDist
+                        scratchTail.y = b.sy + b.dy * tailDist
+                        scratchTail.z = b.sz + b.dz * tailDist
+                        scratchHead.x = b.sx + b.dx * headDist
+                        scratchHead.y = b.sy + b.dy * headDist
+                        scratchHead.z = b.sz + b.dz * headDist
+                        drawCodBoltSegment(scratchTail, scratchHead, b.kind, 1 - frac * 0.45)
+                        codArrivalBolts[w] = b
+                        w = w + 1
+                    end
+                end
+                for i = w, n do codArrivalBolts[i] = nil end
+            end
+
+            -- Replace CW 2.5's physical bullet tracer visual with IW7 energy plasma bolts & UNSA ballistic particles.
+            local function installCodCw25PhysBullets()
+                if not (CustomizableWeaponry and CustomizableWeaponry.renderTracerBullets and CustomizableWeaponry.onPhysicalBulletHit) then
+                    return false
+                end
+                installCodPhysBulletCallback()
+                CustomizableWeaponry._codOrigOnPhysicalBulletHit = CustomizableWeaponry._codOrigOnPhysicalBulletHit or CustomizableWeaponry.onPhysicalBulletHit
+                CustomizableWeaponry._codOrigRenderTracerBullets = CustomizableWeaponry._codOrigRenderTracerBullets or CustomizableWeaponry.renderTracerBullets
+
+                local origHit = CustomizableWeaponry._codOrigOnPhysicalBulletHit
+                function CustomizableWeaponry:onPhysicalBulletHit(bullet, trace, oldPosition, oldDirection)
+                    if bullet and not bullet.isShrapnel and trace and oldPosition then
+                        local kind = codResolveWeaponKind(bullet.weapon, bullet.weaponEntity)
+                        if kind > 0 then
+                            if bullet.clumpSpread and bullet.clumpSpread > 0 then
+                                kind = (kind == 2 or kind == 4) and 4 or 3
+                            end
+                            local sx, sy, sz = oldPosition.x, oldPosition.y, oldPosition.z
+                            local hitPos = trace.HitPos or bullet.position or oldPosition
+                            local sVec = Vector(sx, sy, sz)
+                            local eVec = Vector(hitPos.x, hitPos.y, hitPos.z)
+                            if bullet.tracerOffset then
+                                codTracerBlend(bullet, sVec)
+                                codTracerBlend(bullet, eVec)
+                            end
+                            local diff = eVec - sVec
+                            local len = diff:Length()
+                            if len > 2 and #codArrivalBolts < 192 then
+                                local dir = diff / len
+                                local maxSeg = (kind == 2) and 340 or ((kind == 4) and 195 or ((kind == 3) and 165 or 265))
+                                local speed = math.max(bullet.velocity or 42000, 28000)
+                                codArrivalBolts[#codArrivalBolts + 1] = {
+                                    sx = sVec.x, sy = sVec.y, sz = sVec.z,
+                                    dx = dir.x, dy = dir.y, dz = dir.z,
+                                    len = len,
+                                    segLen = math.min(len, maxSeg),
+                                    kind = kind,
+                                    t0 = UnPredictedCurTime(),
+                                    life = math.Clamp(len / speed, 0.022, 0.048)
+                                }
+                            end
+                            if (kind == 2 or kind == 4) and trace.Hit and not trace.HitSky then
+                                spawnCodEnergyImpact(hitPos, trace.HitNormal)
+                            end
+                        end
+                    end
+                    return origHit(self, bullet, trace, oldPosition, oldDirection)
+                end
+
+                local origRender = CustomizableWeaponry._codOrigRenderTracerBullets
+                local tickDt = engine.TickInterval()
+                local codSavedFlags = {}
+                function CustomizableWeaponry:renderTracerBullets()
+                    local now = UnPredictedCurTime()
+                    renderCodArrivalBolts(now)
+
+                    local buffer = self.physicalBulletBuffer
+                    if not buffer or next(buffer) == nil then return end
+
+                    local viewer = self.spectate and self.spectate.getViewedPlayer and self.spectate.getViewedPlayer() or LocalPlayer()
+                    local realTime = RealTime()
+                    local hasNonIw7 = false
+                    local savedCount = 0
+
+                    for ply, data in pairs(buffer) do
+                        if IsValid(ply) then
+                            for i = 1, #data do
+                                local bullet = data[i]
+                                local kind = (not bullet.isShrapnel) and codResolveWeaponKind(bullet.weapon, bullet.weaponEntity) or 0
+                                if kind > 0 then
+                                    savedCount = savedCount + 1
+                                    local entry = codSavedFlags[savedCount]
+                                    if not entry then
+                                        entry = {}
+                                        codSavedFlags[savedCount] = entry
+                                    end
+                                    entry.b = bullet
+                                    entry.tr = bullet.isTracer
+                                    entry.sh = bullet.isShrapnel
+                                    entry.kind = (bullet.clumpSpread and bullet.clumpSpread > 0) and ((kind == 2 or kind == 4) and 4 or 3) or kind
+                                    bullet.isTracer = false
+                                    bullet.isShrapnel = true
+                                else
+                                    hasNonIw7 = true
+                                end
+                            end
+                        end
+                    end
+
+                    if hasNonIw7 then
+                        origRender(self)
+                    end
+
+                    for idx = 1, savedCount do
+                        local entry = codSavedFlags[idx]
+                        local bullet = entry.b
+                        local kind = entry.kind
+                        bullet.isTracer = entry.tr
+                        bullet.isShrapnel = entry.sh
+                        entry.b = nil
+
+                        if kind == 2 or kind == 4 or bullet.isTracer or bullet.player == viewer then
+                            local pos = bullet.position
+                            local norm = bullet.direction
+                            local prev = bullet.previousPosition
+                            if prev then
+                                local frac = math.Clamp((realTime - (bullet.lastStepTime or realTime)) / tickDt, 0, 1)
+                                scratchHead.x = prev.x + (pos.x - prev.x) * frac
+                                scratchHead.y = prev.y + (pos.y - prev.y) * frac
+                                scratchHead.z = prev.z + (pos.z - prev.z) * frac
+                            else
+                                scratchHead.x, scratchHead.y, scratchHead.z = pos.x, pos.y, pos.z
+                            end
+
+                            local initPos = bullet.initialShotPosition or scratchHead
+                            local travelled = scratchHead:Distance(initPos)
+                            if travelled > 1.5 then
+                                local maxLen = (kind == 2) and 340 or ((kind == 4) and 195 or ((kind == 3) and 165 or 265))
+                                local segLen = math.min(travelled, maxLen)
+                                scratchTail.x = scratchHead.x - norm.x * segLen
+                                scratchTail.y = scratchHead.y - norm.y * segLen
+                                scratchTail.z = scratchHead.z - norm.z * segLen
+                                if bullet.tracerOffset then
+                                    codTracerBlend(bullet, scratchHead)
+                                    codTracerBlend(bullet, scratchTail)
+                                end
+                                drawCodBoltSegment(scratchTail, scratchHead, kind, 1)
+                                emitCodInFlightWake(scratchHead, norm, kind, bullet, now)
+                            end
+                        end
+                    end
+                end
+                return true
+            end
+
+            installCodCw25PhysBullets()
+            hook.Add("Initialize", "CodIW7PhysBulletsInit", installCodCw25PhysBullets)
+            hook.Add("InitPostEntity", "CodIW7PhysBulletsPostInit", installCodCw25PhysBullets)
+            hook.Add("PostDrawOpaqueRenderables", "CodIW7ArrivalBoltsFallback", function(depth, sky, sky3d)
+                if depth or sky or sky3d then return end
+                if CustomizableWeaponry and not CustomizableWeaponry._codOrigRenderTracerBullets then
+                    installCodCw25PhysBullets()
+                end
+                if not (CustomizableWeaponry and CustomizableWeaponry.physicalBulletsEnabled) and #codArrivalBolts > 0 then
+                    renderCodArrivalBolts(UnPredictedCurTime())
+                end
+            end)
 
             local function resolveTracerStart(data)
                 local pos = data:GetStart()
@@ -648,7 +1006,7 @@ public static partial class Cw25Lua
                 return pos
             end
 
-            -- IW7 Energy Weapon Tracer (instant plasma discharge flash + ultra-fast cyan-blue bolt synced with hitscan impact).
+            -- Fallback Hitscan Effects (used only when cw_physical_bullets is set to 0).
             do
                 local EFFECT = {}
                 function EFFECT:Init(data)
@@ -671,28 +1029,16 @@ public static partial class Cw25Lua
                 function EFFECT:Render()
                     if not self.Dir then return end
                     local frac = math.Clamp((UnPredictedCurTime() - self.StartTime) / self.Life, 0, 1)
-                    local flash = (1 - frac) * (1 - frac)
-                    if flash > 0.02 then
-                        render.SetMaterial(beamMat)
-                        render.DrawBeam(self.StartPos, self.EndPos, 3.4 * (1 - frac * 0.5), 0, 1, Color(45, 190, 255, math.Round(175 * flash)))
-                    end
                     local startLead = math.min(self.Length, 320)
                     local headDist = Lerp(frac, startLead, self.Length)
                     local tailDist = math.max(0, headDist - self.SegLen)
                     local p0 = self.StartPos + self.Dir * tailDist
                     local p1 = self.StartPos + self.Dir * headDist
-                    local fade = 1 - frac * 0.45
-                    render.SetMaterial(beamMat)
-                    render.DrawBeam(p0, p1, 6.0, 0, 1, Color(35, 175, 255, math.Round(240 * fade)))
-                    render.SetMaterial(coreMat)
-                    render.DrawBeam(p0, p1, 2.3, 0, 1, Color(215, 248, 255, math.Round(255 * fade)))
-                    render.SetMaterial(glowMat)
-                    render.DrawSprite(p1, 12, 12, Color(90, 220, 255, math.Round(210 * fade)))
+                    drawCodBoltSegment(p0, p1, 2, 1 - frac * 0.45)
                 end
                 effects.Register(EFFECT, "cod_iw7_energy_tracer")
             end
 
-            -- IW7 Ballistic Weapon Tracer (ultra-high-velocity UNSA warm orange-gold streak synced with hitscan impact).
             do
                 local EFFECT = {}
                 function EFFECT:Init(data)
@@ -720,26 +1066,47 @@ public static partial class Cw25Lua
                     local tailDist = math.max(0, headDist - self.SegLen)
                     local p0 = self.StartPos + self.Dir * tailDist
                     local p1 = self.StartPos + self.Dir * headDist
-                    local fade = 1 - frac * 0.45
-                    render.SetMaterial(beamMat)
-                    render.DrawBeam(p0, p1, 3.5, 0, 1, Color(255, 145, 35, math.Round(225 * fade)))
-                    render.SetMaterial(coreMat)
-                    render.DrawBeam(p0, p1, 1.4, 0, 1, Color(255, 238, 185, math.Round(245 * fade)))
-                    render.SetMaterial(glowMat)
-                    render.DrawSprite(p1, 7, 7, Color(255, 185, 80, math.Round(175 * fade)))
+                    drawCodBoltSegment(p0, p1, 1, 1 - frac * 0.45)
                 end
                 effects.Register(EFFECT, "cod_iw7_ballistic_tracer")
             end
         end
 
         hook.Add("EntityFireBullets", "CodIW7EnergyShots", function(ent, data)
-            local wep = data.wep
-            if not IsValid(wep) and IsValid(ent) and ent.GetActiveWeapon then wep = ent:GetActiveWeapon() end
-            if not IsValid(wep) then return end
-            local isIw7 = wep.CodIW7 or wep.CodEnergy or string.StartWith(wep:GetClass() or "", "cw_iw7_")
-            if not isIw7 then return end
-            wep.CodLastShot = CurTime()
-            if wep.CodEnergy then
+            local physWep = CustomizableWeaponry and CustomizableWeaponry.physicalBulletWeapon
+            local isPhysImpact = (physWep ~= nil) or (data.BULLET_STRUCT ~= nil) or (data.Tracer == 0 and (data.Distance or 9999) <= 32)
+            local wep = physWep or data.wep
+            if not wep and IsValid(ent) and ent.GetActiveWeapon then
+                wep = ent:GetActiveWeapon()
+            end
+            if not wep or (IsEntity(wep) and not IsValid(wep)) then return end
+            local cls = IsEntity(wep) and wep:GetClass() or (istable(wep) and wep.ClassName) or ""
+            local kind = codResolveWeaponKind(cls, wep)
+            if kind == 0 then return end
+            if IsEntity(wep) then
+                wep.CodLastShot = CurTime()
+            end
+            local isEnergy = (kind == 2 or kind == 4)
+            if isPhysImpact then
+                -- Physical bullet impact step at the surface: suppress post-impact muzzle tracer!
+                data.Tracer = 0
+                data.TracerName = nil
+                if isEnergy then
+                    local callback = data.Callback
+                    data.Callback = function(attacker, tr, dmg)
+                        if IsFirstTimePredicted() and tr.Hit and not tr.HitSky then
+                            local fx = EffectData()
+                            fx:SetOrigin(tr.HitPos + tr.HitNormal)
+                            fx:SetNormal(tr.HitNormal)
+                            util.Effect("AR2Impact", fx)
+                        end
+                        dmg:SetDamageType(bit.bor(dmg:GetDamageType(), DMG_ENERGYBEAM))
+                        if callback then return callback(attacker, tr, dmg) end
+                    end
+                end
+                return true
+            end
+            if isEnergy then
                 data.Tracer = 1
                 data.TracerName = "cod_iw7_energy_tracer"
                 local callback = data.Callback
@@ -843,9 +1210,27 @@ public static partial class Cw25Lua
                     self.DieTime = CurTime() + 8
                 end
 
+                function ENT:StopLaunchAudio()
+                    if self._audioStopped then return end
+                    self._audioStopped = true
+                    local lw = self.LaunchWeapon
+                    if IsValid(lw) then
+                        if self.LaunchSound and self.LaunchSound ~= "" then lw:StopSound(self.LaunchSound) end
+                        if lw.FireSound and lw.FireSound ~= "" then lw:StopSound(lw.FireSound) end
+                        if lw.FireSoundSuppressed and lw.FireSoundSuppressed ~= "" then lw:StopSound(lw.FireSoundSuppressed) end
+                        lw:StopSound("iw7_lockon.fire")
+                        lw:StopSound("iw7_lockon.fire_ads")
+                    end
+                end
+
+                function ENT:OnRemove()
+                    self:StopLaunchAudio()
+                end
+
                 function ENT:Detonate(hitPos, hitNormal)
                     if self._detonated then return end
                     self._detonated = true
+                    self:StopLaunchAudio()
 
                     local pos = hitPos or self:GetPos()
                     local norm = hitNormal or Vector(0, 0, 1)
@@ -917,6 +1302,271 @@ public static partial class Cw25Lua
             scripted_ents.Register(ENT, "cw_cod_iw7_proj")
         end
 
+        if CLIENT then
+            local codSpareMagBones = {
+                "j_mag2", "j_mag2__left", "j_mag2__right",
+                "magazine1_jnt", "magazine1_jnt__left", "magazine1_jnt__right",
+                "j_magfront2", "j_magrear2", "j_mag_front2", "j_mag_rear2",
+                "j_mag_front2__left", "j_mag_rear2__right", "j_mag_front2__right", "j_mag_rear2__left",
+                "j_mag_left2", "j_mag_right2",
+                "j_bullets_packed_2", "j_bullet_stack_secondary", "j_round2",
+                "j_b_loader", "j_b_loader_top"
+            }
+            local codUnitVec = Vector(1, 1, 1)
+
+            local function codGetBoneMap(vm)
+                local mdl = vm:GetModel() or ""
+                if vm._codBoneMapMdl == mdl and vm._codBoneMap then
+                    return vm._codBoneMap
+                end
+                local map = {
+                    spare = {}, fhrAmmo = {}, beltRounds = {}, m2187Shells = {},
+                    magBullets = {}, magBulletsSec = {}, magBulletsLeft = {}, magBulletsRight = {}, chainedBelt = {}
+                }
+                map.sightFront = vm:LookupBone("tag_sight_on2")
+                map.rocket = vm:LookupBone("j_rocket")
+                map.mag1 = vm:LookupBone("j_mag1")
+                map.mag2 = vm:LookupBone("j_mag2")
+                for _, name in ipairs(codSpareMagBones) do
+                    local id = vm:LookupBone(name)
+                    if id then
+                        map.spare[#map.spare + 1] = { id = id, name = name }
+                    end
+                end
+                map.ammoLoose = vm:LookupBone("j_ammo_loose")
+                map.bulletLoose = vm:LookupBone("j_bullet_loose")
+                map.grenadeLoose = vm:LookupBone("j_grenade_loose")
+                local lr = vm:LookupBone("j_loose_round")
+                if lr then
+                    -- On lockon, m1, m1c, and mag, j_mag1 is parented to j_loose_round; only hide j_loose_round when it is a leaf loose bullet.
+                    local hasImportantChild = false
+                    for b = 0, (vm:GetBoneCount() or 0) - 1 do
+                        if b ~= lr and vm:GetBoneParent(b) == lr then
+                            local cn = tostring(vm:GetBoneName(b) or "")
+                            if cn ~= "j_ammo_loose" and cn ~= "j_bullet_loose" and cn ~= "j_grenade_loose" and cn ~= "j_bullet1" and cn ~= "j_bullet1_spent" and cn ~= "j_shell" then
+                                hasImportantChild = true
+                                break
+                            end
+                        end
+                    end
+                    if not hasImportantChild then
+                        map.looseRoundLeaf = lr
+                    end
+                end
+                for i = 1, 5 do
+                    map.fhrAmmo[i] = vm:LookupBone("j_ammo" .. i)
+                    map.m2187Shells[i] = vm:LookupBone("j_mag_shell_" .. i)
+                end
+                map.fhrSpringBase = vm:LookupBone("j_mag_spring_base")
+                map.fhrSpringEnd = vm:LookupBone("j_mag_spring_end")
+                map.pistolMagSpring = vm:LookupBone("j_pistol_mag_spring")
+                for i = 1, 30 do
+                    local suffix = string.format("%02d", i)
+                    local bMain = vm:LookupBone("j_b_" .. suffix)
+                    if bMain then map.magBullets[#map.magBullets + 1] = bMain else break end
+                end
+                if #map.magBullets >= 2 and vm:GetBoneParent(map.magBullets[2]) == map.magBullets[1] then
+                    map.chainedBelt = map.magBullets
+                    map.magBullets = {}
+                end
+                for i = 1, 30 do
+                    local bSec = vm:LookupBone(string.format("j_b_s_%02d", i))
+                    if bSec then map.magBulletsSec[#map.magBulletsSec + 1] = bSec else break end
+                end
+                for i = 1, 15 do
+                    local bL = vm:LookupBone(string.format("j_b_left_%02d", i))
+                    local bR = vm:LookupBone(string.format("j_b_right_%02d", i))
+                    if bL then map.magBulletsLeft[#map.magBulletsLeft + 1] = bL end
+                    if bR then map.magBulletsRight[#map.magBulletsRight + 1] = bR end
+                end
+                for i = 1, 7 do
+                    map.beltRounds[i] = vm:LookupBone("j_round" .. i)
+                end
+                map.looseRound2 = vm:LookupBone("j_loose_round2")
+                map.bullet1 = vm:LookupBone("j_bullet1")
+                map.bullet1Spent = vm:LookupBone("j_bullet1_spent")
+                map.bulletsPacked = vm:LookupBone("j_bullets_packed")
+                map.kbsBullet = vm:LookupBone("j_bullet")
+                map.longshotAmmo = vm:LookupBone("j_ammo")
+                map.shell = vm:LookupBone("j_shell")
+                map.m1Clip = vm:LookupBone("j_clip")
+                map.m1Round = map.m1Clip and vm:LookupBone("j_round") or nil
+                vm._codBoneMapMdl = mdl
+                vm._codBoneMap = map
+                return map
+            end
+
+            local function setBoneVis(vm, boneId, vis)
+                if boneId then
+                    vm:ManipulateBoneScale(boneId, vis and codUnitVec or vector_origin)
+                end
+            end
+
+            function CodIW7UpdateViewModelBones(wep, vm)
+                if not IsValid(wep) or not IsValid(vm) then return end
+                local map = codGetBoneMap(vm)
+
+                if map.sightFront then
+                    local hideSight = not wep.CodAkimbo and wep.codHasSightAttachment and wep:codHasSightAttachment()
+                    setBoneVis(vm, map.sightFront, not hideSight)
+                end
+
+                -- Hide stray epic-variant micro-rocket mesh on Mauler receiver.
+                if map.rocket then
+                    setBoneVis(vm, map.rocket, false)
+                end
+
+                local cls = tostring(wep:GetClass() or "")
+                local seq = string.lower(tostring(vm:GetSequenceName(vm:GetSequence()) or wep.Sequence or ""))
+                local isGlReload = string.find(seq, "gl_reload", 1, true) ~= nil
+                local isRechamber = string.find(seq, "rechamber", 1, true) ~= nil
+                local isFireLast = string.find(seq, "fire_last", 1, true) ~= nil
+                local isReload = (not isGlReload) and (
+                    string.find(seq, "reload", 1, true) ~= nil
+                    or string.find(seq, "insert", 1, true) ~= nil
+                    or (cls == "cw_iw7_ba50cal" and isRechamber)
+                )
+
+                -- Howitzer (iw7_nrg) swaps j_mag1 (stowed reload grenade) and j_mag2 (active breech grenade).
+                if cls == "cw_iw7_nrg" then
+                    setBoneVis(vm, map.mag1, isReload)
+                    setBoneVis(vm, map.mag2, true)
+                else
+                    for i = 1, #map.spare do
+                        setBoneVis(vm, map.spare[i].id, isReload)
+                    end
+                end
+
+                setBoneVis(vm, map.ammoLoose, isReload)
+                setBoneVis(vm, map.bulletLoose, isReload)
+                setBoneVis(vm, map.grenadeLoose, isGlReload)
+                setBoneVis(vm, map.looseRoundLeaf, isReload or isRechamber)
+
+                local clip = wep:Clip1() or 0
+                local maxClip = math.max((wep.Primary and wep.Primary.ClipSize) or clip, 1)
+                local cycle = vm:GetCycle() or 0
+                local displayClip = (isReload and not wep.ShotgunReload and cycle >= 0.32) and maxClip or clip
+
+                -- FHR-40 smoked top magazine: 5 individual front feed rounds (j_ammo1..5) + 25-round top brass strip (j_mag_spring_base / j_mag_spring_end).
+                if map.fhrAmmo[5] then
+                    setBoneVis(vm, map.fhrAmmo[1], displayClip >= 5)
+                    setBoneVis(vm, map.fhrAmmo[2], displayClip >= 4)
+                    setBoneVis(vm, map.fhrAmmo[3], displayClip >= 3)
+                    setBoneVis(vm, map.fhrAmmo[4], displayClip >= 2)
+                    setBoneVis(vm, map.fhrAmmo[5], displayClip >= 1)
+                    if map.fhrSpringBase then
+                        if displayClip <= 5 then
+                            vm:ManipulateBoneScale(map.fhrSpringBase, vector_origin)
+                            if map.fhrSpringEnd then
+                                vm:ManipulateBonePosition(map.fhrSpringEnd, vector_origin)
+                                vm:ManipulateBoneScale(map.fhrSpringEnd, vector_origin)
+                            end
+                        else
+                            local springFrac = math.Clamp((displayClip - 5) / math.max(maxClip - 5, 1), 0.06, 1)
+                            local scVec = Vector(springFrac, 1, 1)
+                            vm:ManipulateBoneScale(map.fhrSpringBase, scVec)
+                            if map.fhrSpringEnd then
+                                vm:ManipulateBonePosition(map.fhrSpringEnd, Vector((1 - springFrac) * 7.519, 0, 0))
+                                vm:ManipulateBoneScale(map.fhrSpringEnd, scVec)
+                            end
+                        end
+                    end
+                end
+
+                -- Translucent dual magazines: Karma-45 (j_b_01..25 + j_b_s_01..25; 01 = bottom, 25 = top feed lips).
+                local nMain, nSec = #map.magBullets, #map.magBulletsSec
+                if nMain > 0 and nSec > 0 then
+                    local tot = nMain + nSec
+                    local shown = (displayClip <= 0) and 0 or ((displayClip >= maxClip) and tot or math.Clamp(math.ceil(displayClip / maxClip * tot), 1, tot))
+                    local showMain = math.ceil(shown * 0.5)
+                    local showSec = math.floor(shown * 0.5)
+                    for i = 1, nMain do
+                        setBoneVis(vm, map.magBullets[i], i > (nMain - showMain))
+                    end
+                    for i = 1, nSec do
+                        setBoneVis(vm, map.magBulletsSec[i], i > (nSec - showSec))
+                    end
+                elseif nMain > 0 then
+                    -- Single translucent magazine / drum: UDM (j_b_01..20 + follower spring) & Reaver (j_b_01..16).
+                    local shown = (displayClip <= 0) and 0 or ((displayClip >= maxClip) and nMain or math.Clamp(math.ceil(displayClip / maxClip * nMain), 1, nMain))
+                    for i = 1, nMain do
+                        setBoneVis(vm, map.magBullets[i], i > (nMain - shown))
+                    end
+                    if map.pistolMagSpring then
+                        vm:ManipulateBonePosition(map.pistolMagSpring, Vector(0, 0, (nMain - shown) * 0.315))
+                    end
+                end
+
+                -- VPR (iw7_crdb) dual translucent magazines (j_b_left_01..09 + j_b_right_01..09; 01 = outer bottom, 09 = inner feed lip).
+                local nLeft, nRight = #map.magBulletsLeft, #map.magBulletsRight
+                if nLeft > 0 and nRight > 0 then
+                    local tot = nLeft + nRight
+                    local shown = (displayClip <= 0) and 0 or ((displayClip >= maxClip) and tot or math.Clamp(math.ceil(displayClip / maxClip * tot), 1, tot))
+                    local showL = math.ceil(shown * 0.5)
+                    local showR = math.floor(shown * 0.5)
+                    for i = 1, nLeft do
+                        setBoneVis(vm, map.magBulletsLeft[i], i > (nLeft - showL))
+                    end
+                    for i = 1, nRight do
+                        setBoneVis(vm, map.magBulletsRight[i], i > (nRight - showR))
+                    end
+                end
+
+                -- Auger (iw7_minilmg) chained external ammo belt (j_b_01 root -> j_b_11 leaf; hide leaf-to-root as final rounds deplete).
+                local nChain = #map.chainedBelt
+                if nChain > 0 then
+                    for i = 1, nChain do
+                        setBoneVis(vm, map.chainedBelt[i], displayClip >= i)
+                    end
+                end
+
+                -- Titan (iw7_lmg03) & R.A.W. (iw7_sdflmg) 7-round visible ammo feed belt (j_round1 at box -> j_round7 at feed tray).
+                if map.beltRounds[7] then
+                    for i = 1, 7 do
+                        setBoneVis(vm, map.beltRounds[i], displayClip >= (8 - i))
+                    end
+                end
+
+                -- M.2187 (iw7_mod2187) 5 magazine shells + chambered breech shell.
+                if map.m2187Shells[1] then
+                    for i = 1, 5 do
+                        setBoneVis(vm, map.m2187Shells[i], displayClip >= (i + 1))
+                    end
+                    setBoneVis(vm, map.looseRound2, displayClip >= 1 or isRechamber or isReload)
+                end
+
+                -- Trek-50 (iw7_ba50cal) live .50 BMG cartridge & spent casing.
+                if map.bullet1 or map.bullet1Spent then
+                    setBoneVis(vm, map.bullet1Spent, isReload or isRechamber)
+                    setBoneVis(vm, map.bullet1, displayClip >= 1 or isReload or isRechamber)
+                end
+
+                -- Sniper / shotgun / M1 visible chamber & clip cartridges.
+                if map.bulletsPacked then
+                    setBoneVis(vm, map.bulletsPacked, displayClip >= 1)
+                end
+                if map.kbsBullet then
+                    setBoneVis(vm, map.kbsBullet, displayClip >= 1 or isReload)
+                end
+                if map.longshotAmmo then
+                    setBoneVis(vm, map.longshotAmmo, displayClip >= 1 or isReload)
+                    setBoneVis(vm, map.shell, isRechamber or isReload)
+                elseif map.shell then
+                    if wep.ShotgunReload or cls == "cw_iw7_spasc" or cls == "cw_iw7_spas" then
+                        setBoneVis(vm, map.shell, isReload)
+                    else
+                        setBoneVis(vm, map.shell, displayClip >= 1 or isReload or isRechamber)
+                    end
+                end
+                if map.m1Round then
+                    setBoneVis(vm, map.m1Round, displayClip >= 1)
+                end
+                if cls == "cw_iw7_m1" and map.m1Clip then
+                    setBoneVis(vm, map.m1Clip, clip > 0 or isReload or isFireLast)
+                end
+            end
+        end
+
         if SERVER then
             function CodIW7SpawnProjectile(wep, kind, blastDmg, blastRadius, cone)
                 if not IsValid(wep) then return end
@@ -940,6 +1590,8 @@ public static partial class Cw25Lua
                 proj.ProjKind = kind or "rocket"
                 proj.Attacker = owner
                 proj.Inflictor = wep
+                proj.LaunchWeapon = wep
+                proj.LaunchSound = (wep.dt and wep.dt.Suppressed) and wep.FireSoundSuppressed or wep.FireSound
                 proj.BlastDamage = blastDmg or 190
                 proj.BlastRadius = blastRadius or 230
                 proj:SetPos(spawnPos)
@@ -987,13 +1639,22 @@ public static partial class Cw25Lua
         var category = MwBaseLua.LuaString(weapon.Category.Length > 0 ? weapon.Category : "CW 2.5 - Generated");
         var subCategory = MwBaseLua.LuaString(SubCategory(weapon));
 
-        var rechamberBase = !isLauncher ? ResolveSeq(weapon.Sequences, "rechamber", "rechamber_common") : null;
+        var clipSize = defaultMag ?? (weapon.CodStats?.ClipSize is > 0 and var cs ? cs : (isLauncher ? 1 : isShotgun ? 8 : isSniper ? 5 : isPistol ? 15 : 30));
+        var singleShotUsesRechamberReload = !isLauncher && clipSize == 1
+            && !weapon.Sequences.ContainsKey("reload")
+            && weapon.Sequences.ContainsKey("rechamber");
+        var rechamberBase = (!isLauncher && !singleShotUsesRechamberReload)
+            ? ResolveSeq(weapon.Sequences, "rechamber", "rechamber_common")
+            : null;
         var rpm = weapon.CodStats?.Rpm is > 0 ? weapon.CodStats.Rpm : (isLauncher ? 60 : isShotgun ? 85 : isSniper ? 55 : isPistol ? 400 : 750);
         var fireDelay = 60f / rpm;
         if (isPlasmaLauncher) fireDelay = MathF.Max(fireDelay, 0.85f);
         if (rechamberBase is not null && weapon.Sequences.TryGetValue(rechamberBase, out var rechamInfo) && rechamInfo.Frames > 0)
             fireDelay = MathF.Max(fireDelay, (5f + rechamInfo.Frames * 0.78f) / Fps);
-        var rawDamage = weapon.CodStats?.Damage.FirstOrDefault(d => d > 0) is > 0 and var d0 ? d0 : (isShotgun ? 14 : isSniper ? 75 : 30);
+        var dmgArr = weapon.CodStats?.Damage;
+        var rawDamage = dmgArr is { Length: > 1 } && dmgArr[0] == 100 && dmgArr[1] is > 0 and <= 50 && !isSniper && !isLauncher
+            ? dmgArr[1] + 4
+            : (dmgArr?.FirstOrDefault(d => d > 0) is > 0 and var d0 ? d0 : (isShotgun ? 14 : isSniper ? 75 : 30));
         var damage = isLongshotHybrid ? 110
             : isLauncher && rawDamage <= 35
                 ? launcherKind switch { "rocket" => 230, "plasma" => 195, "bio" => 170, _ => 185 }
@@ -1003,7 +1664,6 @@ public static partial class Cw25Lua
             : isShotgun ? 0.014f
             : weapon.CodStats is { AdsSpread: > 0 and var adsSp } ? Math.Clamp(adsSp, 0.001f, 0.03f) : (isSniper ? 0.001f : 0.004f);
         var recoil = weapon.CodStats is { RecoilVertical: > 0 } rv ? Math.Clamp(rv.RecoilVertical * 0.02f, 0.4f, 3.5f) : (isSniper ? 2.2f : 1.05f);
-        var clipSize = defaultMag ?? (weapon.CodStats?.ClipSize is > 0 and var cs ? cs : (isLauncher ? 1 : isShotgun ? 8 : isSniper ? 5 : isPistol ? 15 : 30));
         var shots = isShotgun ? (weapon.CodStats?.ShotCount is > 1 and var sc ? sc : 8) : 1;
         var clumpSpreadLine = isShotgun ? $"\nSWEP.ClumpSpread = {Num(rechamberBase is not null ? 0.045f : 0.055f)}" : "";
         var penMod = PenModOf(weapon.CodStats, weapon.CodStats?.PenetrateMult is > 0 and var pm ? pm : 1f);
@@ -1011,13 +1671,56 @@ public static partial class Cw25Lua
         var dMin = weapon.CodStats?.Damage.LastOrDefault(d => d > 0) ?? 0;
         var fallOff = !isLauncher && dMin > 0 && dMin < damage ? Math.Clamp(1f - (float)dMin / damage, 0.1f, 0.7f) : (float?)null;
 
-        var reloadKey = ResolveSeq(weapon.Sequences, "reload", "reload_legendary") ?? "reload";
-        var reloadEmptyKey = ResolveSeq(weapon.Sequences, "reload_empty", "reload_empty_legendary") ?? "reload_empty";
-        var (reloadTime, reloadHalt) = ReloadTimings(weapon.Sequences, reloadKey, 1.65f, 2.1f);
-        var (reloadEmptyTime, reloadEmptyHalt) = ReloadTimings(weapon.Sequences, reloadEmptyKey, reloadTime, reloadHalt);
+        var wpnKey = (weapon.CodStats?.Name ?? weapon.Name).ToLowerInvariant();
+        var isRevolver = wpnKey.Contains("iw7_mag", StringComparison.Ordinal) || wpnKey.Contains("revolver", StringComparison.Ordinal);
+        var isSingleShotBreech = clipSize <= 1 && !isLauncher;
+        var isEnBloc = wpnKey.Contains("iw7_m1", StringComparison.Ordinal);
+        var isLmg = weapClass == "mg" || wpnKey.Contains("lmg", StringComparison.Ordinal) || wpnKey.Contains("mauler", StringComparison.Ordinal);
+        var hasShotgunLoopReload = isShotgun && weapon.Sequences.ContainsKey("reload_start");
+        var isTubeOrLeverShotgun = hasShotgunLoopReload || wpnKey.Contains("mod2187", StringComparison.Ordinal);
+        var chamberable = !isLauncher && !isEnergy && !isRevolver && !isSingleShotBreech && !isEnBloc && !isLmg && !isTubeOrLeverShotgun && clipSize > 2;
+        var noShells = isEnergy || isLauncher || isRevolver || isSingleShotBreech;
+        var shellKind = isShotgun ? "shotshell" : (isPistol || isSmg) ? "smallshell" : "mainshell";
+        var shellDelay = (!noShells && rechamberBase is not null) ? 0.48f : 0f;
+        var shellConfigLines = noShells
+            ? "\nSWEP.NoShells = true"
+            : $"\nSWEP.Shell = \"{shellKind}\"" + (shellDelay > 0f ? $"\nSWEP.ShellDelay = {Num(shellDelay)}" : "");
+
+        var (muzzleVel, bulletDrag) = isLauncher ? (0, 0f)
+            : isEnergy ? (isSniper ? (1480, 0.000005f) : isShotgun ? (960, 0.000018f) : (isSmg || isPistol) ? (1180, 0.000008f) : (1320, 0.000006f))
+            : wpnKey.Contains("gauss", StringComparison.Ordinal) ? (1520, 0.000006f)
+            : (isSniper && !isEnBloc) ? (960, 0.000022f)
+            : isEnBloc ? (865, 0.000028f)
+            : isShotgun ? (420, 0.00014f)
+            : (wpnKey.Contains("ar57", StringComparison.Ordinal) || wpnKey.Contains("fhr", StringComparison.Ordinal)) ? (715, 0.000048f)
+            : isSmg ? (465, 0.000072f)
+            : isPistol ? ((isRevolver || wpnKey.Contains("udm", StringComparison.Ordinal)) ? (455, 0.000078f) : (415, 0.000085f))
+            : isLmg ? (880, 0.000035f)
+            : (915, 0.000034f);
+        var ballisticsLines = isLauncher
+            ? ""
+            : $"\nSWEP.MuzzleVelocity = {muzzleVel}\nSWEP.MuzzleVelocityConverted = {Num(muzzleVel * 39.37f)}\nSWEP.BulletDrag = {bulletDrag.ToString("0.######", CultureInfo.InvariantCulture)}";
+
+        var isStaticReloadLauncher = isLauncher
+            && (!weapon.Sequences.TryGetValue("reload", out var lRelSeq) || lRelSeq.Frames <= 2)
+            && weapon.Sequences.ContainsKey("holster") && weapon.Sequences.ContainsKey("draw");
+        var reloadKey = isStaticReloadLauncher ? "holster"
+            : singleShotUsesRechamberReload
+                ? "rechamber"
+                : (ResolveSeq(weapon.Sequences, "reload", "reload_legendary") ?? "reload");
+        var reloadEmptyKey = isStaticReloadLauncher ? "holster"
+            : singleShotUsesRechamberReload
+                ? "rechamber"
+                : (ResolveSeq(weapon.Sequences, "reload_empty", "reload_empty_legendary") ?? "reload_empty");
+        var (reloadTime, reloadHalt) = isStaticReloadLauncher
+            ? (1.15f, 2.45f)
+            : ReloadTimings(weapon.Sequences, reloadKey, 1.65f, 2.1f);
+        var (reloadEmptyTime, reloadEmptyHalt) = isStaticReloadLauncher
+            ? (1.15f, 2.45f)
+            : ReloadTimings(weapon.Sequences, reloadEmptyKey, reloadTime, reloadHalt);
         var deployTime = weapon.Sequences.TryGetValue("draw", out var drawSeq) && drawSeq.Frames > 0 ? drawSeq.Frames / Fps : 0.6f;
         var shotgunReloadBlock = "";
-        if (isShotgun && weapon.Sequences.TryGetValue("reload_start", out var rsSeq))
+        if (hasShotgunLoopReload && weapon.Sequences.TryGetValue("reload_start", out var rsSeq))
         {
             var startT = rsSeq.Frames > 0 ? rsSeq.Frames / Fps : 0.45f;
             var insertSeqName = ResolveSeq(weapon.Sequences, "insert", "reload_loop");
@@ -1047,7 +1750,7 @@ public static partial class Cw25Lua
                 ? ft is "fullauto" or "beam" or "burst"
                 : !isShotgun && !isSniper && !isPistol;
 
-        var anims = BuildAnimations(weapon.Sequences, isShotgun);
+        var anims = BuildAnimations(weapon.Sequences, isShotgun, singleShotUsesRechamberReload, isStaticReloadLauncher);
         var sounds = BuildSounds(weapon.Sequences, weapon.Sounds);
         var opticPosLines = BuildOpticPositions(weapon.OpticSights);
         var slotTable = BuildSlots(slots, isShotgun, extraAmmoAtts, codPerkAtts, iw7: isIw7);
@@ -1093,20 +1796,8 @@ public static partial class Cw25Lua
             end
             """;
         const string ThinkViewModelBonesLua = """
-                        local front = vm:LookupBone("tag_sight_on2")
-                        if front then
-                            local hideSight = not self.CodAkimbo and self:codHasSightAttachment()
-                            vm:ManipulateBoneScale(front, hideSight and vector_origin or Vector(1, 1, 1))
-                        end
-
-                        local seq = tostring(vm:GetSequenceName(vm:GetSequence()) or self.Sequence or "")
-                        local showMag2 = string.find(seq, "reload", 1, true) ~= nil
-                        local magScale = showMag2 and Vector(1, 1, 1) or vector_origin
-                        for _, bname in ipairs({"j_mag2", "j_mag2__left", "j_mag2__right", "j_mag_front2__left", "j_mag_rear2__right"}) do
-                            local mb = vm:LookupBone(bname)
-                            if mb then
-                                vm:ManipulateBoneScale(mb, magScale)
-                            end
+                        if CodIW7UpdateViewModelBones then
+                            CodIW7UpdateViewModelBones(self, vm)
                         end
             """;
 
@@ -1120,19 +1811,28 @@ public static partial class Cw25Lua
             var fireBase = ResolveSeq(weapon.Sequences, "fire", "fire_common", "fire_fire", "fire_ar") ?? "fire";
             var fireGrip = ResolveSeq(weapon.Sequences, "fire_grip", "fire_grip_common") ?? fireBase;
             var holsterGrip = weapon.Sequences.ContainsKey("holster_grip") ? "holster_grip" : "holster";
-            var relBase = ResolveSeq(weapon.Sequences, "reload", "reload_legendary") ?? "reload";
-            var relEmptyBase = ResolveSeq(weapon.Sequences, "reload_empty", "reload_empty_legendary") ?? "reload_empty";
+            var relBase = reloadKey;
+            var relEmptyBase = reloadEmptyKey;
             var relGrip = weapon.Sequences.ContainsKey("reload_grip") ? "reload_grip" : relBase;
             var relEmptyGrip = weapon.Sequences.ContainsKey("reload_empty_grip") ? "reload_empty_grip" : relEmptyBase;
-            var relFastBase = ResolveSeq(weapon.Sequences, "reload_fast", "reload_fast_legendary") ?? relBase;
+            var relFastBase = singleShotUsesRechamberReload
+                ? (ResolveSeq(weapon.Sequences, "rechamber_fast") ?? relBase)
+                : (ResolveSeq(weapon.Sequences, "reload_fast", "reload_fast_legendary") ?? relBase);
             var relFastGrip = weapon.Sequences.ContainsKey("reload_fast_grip") ? "reload_fast_grip" : relGrip;
-            var relEmptyFastBase = ResolveSeq(weapon.Sequences, "reload_empty_fast", "reload_empty_fast_legendary") ?? relEmptyBase;
+            var relEmptyFastBase = singleShotUsesRechamberReload
+                ? relFastBase
+                : (ResolveSeq(weapon.Sequences, "reload_empty_fast", "reload_empty_fast_legendary") ?? relEmptyBase);
             var relEmptyFastGrip = weapon.Sequences.ContainsKey("reload_empty_fast_grip") ? "reload_empty_fast_grip" : relEmptyGrip;
             var rechamGrip = rechamberBase is not null
-                ? (ResolveSeq(weapon.Sequences, "rechamber_grip", rechamberBase + "_grip") ?? rechamberBase)
+                ? (ResolveSeq(weapon.Sequences, "rechamber_grip_common", "rechamber_grip", rechamberBase + "_grip") ?? rechamberBase)
                 : null;
             var rechamGripLine = rechamGrip is not null && rechamberBase is not null
                 ? $"\n        self.Animations.rechamber = hasGrip and \"{rechamGrip}\" or \"{rechamberBase}\""
+                : "";
+            var shotgunGripLines = hasShotgunLoopReload
+                ? (weapon.Sequences.ContainsKey("reload_start_grip") ? "\n        self.Animations.reload_start = hasGrip and \"reload_start_grip\" or \"reload_start\"" : "")
+                  + (weapon.Sequences.ContainsKey("reload_loop_grip") ? "\n        self.Animations.insert = hasGrip and \"reload_loop_grip\" or \"reload_loop\"" : "")
+                  + (weapon.Sequences.ContainsKey("reload_end_grip") ? "\n        self.Animations.reload_end = hasGrip and \"reload_end_grip\" or (fast and \"reload_end_fast\" or \"reload_end\")" : "")
                 : "";
 
             gripPoseBlock = hasBakedGripAnims
@@ -1158,7 +1858,7 @@ public static partial class Cw25Lua
                         self.Animations.idle = hasGrip and "idle_grip" or "idle"
                         self.Animations.fire = hasGrip and "{{fireGrip}}" or "{{fireBase}}"
                         self.Animations.draw = hasGrip and "{{drawGrip}}" or "{{drawBase}}"
-                        self.Animations.holster = hasGrip and "{{holsterGrip}}" or "holster"{{rechamGripLine}}
+                        self.Animations.holster = hasGrip and "{{holsterGrip}}" or "holster"{{rechamGripLine}}{{shotgunGripLines}}
                         if fast then
                             self.Animations.reload = hasGrip and "{{relFastGrip}}" or "{{relFastBase}}"
                             self.Animations.reload_empty = hasGrip and "{{relEmptyFastGrip}}" or "{{relEmptyFastBase}}"
@@ -1167,12 +1867,18 @@ public static partial class Cw25Lua
                             self.Animations.reload_empty = hasGrip and "{{relEmptyGrip}}" or "{{relEmptyBase}}"
                         end
                         if CLIENT and self._codLastHasGrip ~= hasGrip then
-                            self._codLastHasGrip = hasGrip
                             local vm = self.CW_VM
                             if IsValid(vm) then
-                                local cur = tostring(vm:GetSequenceName(vm:GetSequence()) or "")
-                                if cur == "idle" or cur == "idle_grip" then
-                                    self:sendWeaponAnim("idle", 1, 0)
+                                local reloading = (self.isReloading and self:isReloading()) or self.ReloadDelay ~= nil
+                                local st = self.dt and self.dt.State
+                                if not reloading and st ~= CW_HOLSTER_START and st ~= CW_HOLSTER_END then
+                                    local cur = tostring(vm:GetSequenceName(vm:GetSequence()) or "")
+                                    if cur == "idle" or cur == "idle_grip" or (vm:GetCycle() or 0) >= 0.98 or st == CW_CUSTOMIZE then
+                                        self._codLastHasGrip = hasGrip
+                                        self:playAnim("idle", 1, 0)
+                                        vm:InvalidateBoneCache()
+                                        vm:SetupBones()
+                                    end
                                 end
                             end
                         end
@@ -1214,6 +1920,11 @@ public static partial class Cw25Lua
                             for _, layer in ipairs(codGripLayers) do
                                 vm:SetPoseParameter(layer, layer == activeLayer and 1 or 0)
                             end
+                            if self._codLastGripLayer ~= activeLayer then
+                                self._codLastGripLayer = activeLayer
+                                vm:InvalidateBoneCache()
+                                vm:SetupBones()
+                            end
                         end
 
                     {{ThinkViewModelBonesLua}}
@@ -1250,14 +1961,35 @@ public static partial class Cw25Lua
         var m203PosLines = weapon.IntegratedM203
             ? $"    SWEP.M203Pos = Vector({Num(m203Pos.X)}, {Num(m203Pos.Y)}, {Num(m203Pos.Z)})\n    SWEP.M203Ang = Vector({Num(m203Ang.X)}, {Num(m203Ang.Y)}, {Num(m203Ang.Z)})\n"
             : "";
-        var integratedM203Block = weapon.IntegratedM203 ? BuildIntegratedM203Lua(weapon.Sequences, weapon.Sounds) : "";
+        var integratedM203Block = weapon.IntegratedM203 ? BuildIntegratedM203Lua(MwBaseLua.Identifier(weapon.Name), weapon.Sequences, weapon.Sounds) : "";
         var akimboBlock = weapon.Akimbo is { } akSpec ? BuildAkimboLua(weapon, akSpec) : "";
         var reserveGive = Math.Max(clipSize, weapon.CodStats?.MaxAmmo is > 0 and var ma ? ma : clipSize * 2);
-        var launcherBlock = isLauncher ? BuildLauncherLua(launcherKind, blastRadius, reserveGive) : "";
+        var launcherBlock = isLauncher ? BuildLauncherLua(launcherKind, blastRadius, reserveGive, isStaticReloadLauncher) : "";
         var hybridBulletLine = isLongshotHybrid
             ? "    if not (self.dt and self.dt.State == CW_AIMING) then damage = 28; clumpSpread = 0.048; bullets = 6 else curCone = 0.001; clumpSpread = 0; bullets = 1 end\n"
             : "";
-        var rechamberBlock = rechamberBase is not null && !isLauncher
+        var rechamDelay = isShotgun ? 0.26f : 0.15f;
+        var rechamDur = rechamberBase is not null && weapon.Sequences.TryGetValue(rechamberBase, out var rcSeq) && rcSeq.Frames > 0 ? rcSeq.Frames / Fps : 0.8f;
+        var rechamRate = isShotgun ? MathF.Round(Math.Clamp(rechamDur / MathF.Max(fireDelay - rechamDelay + 0.18f, 0.45f), 1f, 1.55f), 2) : 1f;
+        var shotgunFinishFixLua = hasShotgunLoopReload
+            ? """
+
+                function SWEP:finishReload()
+                    self.dt.State = CW_IDLE
+                    self.ReloadDelay = nil
+                    local wait = self.ReloadFinishWait or 0.9
+                    self:SetNextPrimaryFire(CurTime() + wait * 0.65)
+                    self:SetNextSecondaryFire(CurTime() + wait * 0.65)
+                    self.GlobalDelay = CurTime() + wait * 0.65
+                    if CLIENT then
+                        self:playAnim("reload_end", 1.15, self.WasEmpty and 0 or 0.32)
+                    else
+                        self:sendWeaponAnim("reload_end", 1.15, self.WasEmpty and 0 or 0.32)
+                    end
+                end
+                """
+            : "";
+        var rechamberBlock = (rechamberBase is not null && !isLauncher
             ? $$"""
 
                 function SWEP:FireBullet(damage, curCone, clumpSpread, bullets)
@@ -1267,21 +1999,25 @@ public static partial class Cw25Lua
                     if self.CodAkimbo or self:Clip1() <= 1 then return end
                     local token = (self._codRechamToken or 0) + 1
                     self._codRechamToken = token
-                    timer.Simple(0.15, function()
+                    timer.Simple({{Num(rechamDelay)}}, function()
                         if not IsValid(self) or self._codRechamToken ~= token or self.CodAkimbo then return end
-                        if self.isReloading and self:isReloading() then return end
+                        if (self.isReloading and self:isReloading()) or self.ReloadDelay ~= nil then return end
                         local st = self.dt and self.dt.State
                         if st == CW_HOLSTER_START or st == CW_CUSTOMIZE then return end
-                        self:sendWeaponAnim("rechamber", 1, 0)
+                        if CLIENT then
+                            self:playAnim("rechamber", {{Num(rechamRate)}}, 0)
+                        else
+                            self:sendWeaponAnim("rechamber", {{Num(rechamRate)}}, 0)
+                        end
                         if CLIENT and self.Sounds and self.setCurSoundTable then
                             local key = (self.Animations and self.Animations.rechamber) or "{{rechamberBase}}"
                             local snd = self.Sounds[key] or self.Sounds["{{rechamberBase}}"]
-                            if snd then self:setCurSoundTable(snd, 1, 0) end
+                            if snd then self:setCurSoundTable(snd, {{Num(rechamRate)}}, 0) end
                         end
                     end)
                 end
                 """
-            : "";
+            : "") + shotgunFinishFixLua;
         var useEnergyMuzzle = isEnergy || isPlasmaLauncher;
 
         var particleInit = weapon.ParticlePcf is { Length: > 0 } pcf
@@ -1419,7 +2155,8 @@ public static partial class Cw25Lua
             SWEP.Shots = {{{shots}}}
             SWEP.Damage = {{{damage}}}
             SWEP.CanPenetrate = {{{(isLauncher ? "false" : "true")}}}
-            SWEP.PenMod = {{{Num(penMod)}}}{{{(isIw7 ? "\nSWEP.CodIW7 = true" : "")}}}{{{(isEnergy ? "\nSWEP.CodEnergy = true\nSWEP.CodAutoRecharge = 0.45\nSWEP.NoShells = true\nSWEP.CanRicochet = true\nSWEP.RicochetMaxDot = 0.45\nSWEP.RicochetDamageMult = 0.85" : isLauncher ? "\nSWEP.NoShells = true" : "")}}}
+            SWEP.Chamberable = {{{(chamberable ? "true" : "false")}}}
+            SWEP.PenMod = {{{Num(penMod)}}}{{{ballisticsLines}}}{{{(isIw7 ? "\nSWEP.CodIW7 = true" : "")}}}{{{(isEnergy ? "\nSWEP.CodEnergy = true\nSWEP.CodAutoRecharge = 0.45\nSWEP.CanRicochet = true\nSWEP.RicochetMaxDot = 0.45\nSWEP.RicochetDamageMult = 0.85" : "")}}}{{{shellConfigLines}}}
             {{{BuildEffectiveRangeOverride(rangeInches, fallOff)}}}SWEP.DeployTime = {{{Num(deployTime)}}}
 
             SWEP.ReloadSpeed = 1
@@ -1432,33 +2169,70 @@ public static partial class Cw25Lua
             """.Replace("\r\n", "\n");
     }
 
-    private static string BuildLauncherLua(string kind, int blastRadius, int reserveGive) => $$"""
+    private static string BuildLauncherLua(string kind, int blastRadius, int reserveGive, bool twoStageReload = false)
+    {
+        var stageReloadLua = twoStageReload
+            ? """
 
-        SWEP.CodLauncherKind = "{{kind}}"
-        SWEP.CodBlastRadius = {{blastRadius}}
+                SWEP.Sounds["holster"] = SWEP.Sounds["holster"] or {
+                    {time = 0.05, sound = "Viewmodel.Large"},
+                    {time = 0.55, sound = "Viewmodel.Medium"},
+                }
+                SWEP.Sounds["draw"] = SWEP.Sounds["draw"] or {
+                    {time = 0.1, sound = "Viewmodel.Large"},
+                    {time = 0.75, sound = "Viewmodel.Medium"},
+                }
 
-        function SWEP:Deploy()
-            if SERVER and not self._codLauncherAmmoGiven then
-                local owner = self:GetOwner()
-                if IsValid(owner) then
-                    self._codLauncherAmmoGiven = true
-                    if owner:GetAmmoCount(self.Primary.Ammo) == 0 then
-                        owner:GiveAmmo({{reserveGive}}, self.Primary.Ammo, true)
+                function SWEP:beginReload()
+                    if self.BaseClass and self.BaseClass.beginReload then
+                        self.BaseClass.beginReload(self)
+                    end
+                    local tok = (self._codStageRelTok or 0) + 1
+                    self._codStageRelTok = tok
+                    local spd = self.ReloadSpeed or 1
+                    timer.Simple(0.95 / spd, function()
+                        if not IsValid(self) or self._codStageRelTok ~= tok then return end
+                        if self.ReloadDelay == nil then return end
+                        if CLIENT then
+                            self:playAnim("draw", spd, 0)
+                            if self.Sounds and self.Sounds["draw"] and self.setCurSoundTable then
+                                self:setCurSoundTable(self.Sounds["draw"], spd, 0)
+                            end
+                        else
+                            self:sendWeaponAnim("draw", spd, 0)
+                        end
+                    end)
+                end
+                """
+            : "";
+        return $$"""
+
+            SWEP.CodLauncherKind = "{{kind}}"
+            SWEP.CodBlastRadius = {{blastRadius}}{{stageReloadLua}}
+
+            function SWEP:Deploy()
+                if SERVER and not self._codLauncherAmmoGiven then
+                    local owner = self:GetOwner()
+                    if IsValid(owner) then
+                        self._codLauncherAmmoGiven = true
+                        if owner:GetAmmoCount(self.Primary.Ammo) == 0 then
+                            owner:GiveAmmo({{reserveGive}}, self.Primary.Ammo, true)
+                        end
                     end
                 end
+                if self.BaseClass and self.BaseClass.Deploy then
+                    return self.BaseClass.Deploy(self)
+                end
+                return true
             end
-            if self.BaseClass and self.BaseClass.Deploy then
-                return self.BaseClass.Deploy(self)
-            end
-            return true
-        end
 
-        function SWEP:FireBullet(damage, curCone)
-            if SERVER and CodIW7SpawnProjectile then
-                CodIW7SpawnProjectile(self, self.CodLauncherKind, damage, self.CodBlastRadius, curCone)
+            function SWEP:FireBullet(damage, curCone)
+                if SERVER and CodIW7SpawnProjectile then
+                    CodIW7SpawnProjectile(self, self.CodLauncherKind, damage, self.CodBlastRadius, curCone)
+                end
             end
-        end
-        """;
+            """;
+    }
 
     private static string BuildAkimboLua(Cw25Weapon weapon, Cw25AkimboSpec akimbo)
     {
@@ -1779,9 +2553,11 @@ public static partial class Cw25Lua
     }
 
     private static string BuildIntegratedM203Lua(
+        string weaponId,
         IReadOnlyDictionary<string, (int Frames, int? MagFrame, string Body)> sequences,
         IReadOnlyCollection<string>? resolved)
     {
+        var ugblAttName = $"att_{weaponId}_ugbl";
         var (glSeat, glHalt) = ReloadTimings(sequences, "gl_reload", 1.8f, 2.5f);
         var glSoundEntries = new StringBuilder();
         if (sequences.TryGetValue("gl_reload", out var glRel))
@@ -1809,6 +2585,12 @@ public static partial class Cw25Lua
             function SWEP:ensureIntegratedM203()
                 self.ActiveAttachments = self.ActiveAttachments or {}
                 self.ActiveAttachments["md_m203"] = true
+                self.ActiveAttachments["{{ugblAttName}}"] = true
+                if self.Attachments then
+                    for _, cat in pairs(self.Attachments) do
+                        if cat.atts and cat.atts[1] == "{{ugblAttName}}" then cat.last = 1 end
+                    end
+                end
             end
 
             function SWEP:IndividualInitialize()
@@ -2015,16 +2797,19 @@ public static partial class Cw25Lua
         return null;
     }
 
-    private static string BuildAnimations(IReadOnlyDictionary<string, (int Frames, int? MagFrame, string Body)> sequences, bool isShotgun)
+    private static string BuildAnimations(IReadOnlyDictionary<string, (int Frames, int? MagFrame, string Body)> sequences, bool isShotgun, bool singleShotUsesRechamberReload = false, bool staticReloadLauncher = false)
     {
         var map = new List<(string Key, string[] Candidates)>
         {
             ("idle", ["idle"]),
             ("fire", ["fire", "fire_common", "fire_fire", "fire_ar"]),
             ("fire_dry", ["fire_last", "fire_last_legendary"]),
-            ("rechamber", ["rechamber", "rechamber_common"]),
-            ("reload", ["reload", "reload_legendary"]),
-            ("reload_empty", ["reload_empty", "reload_empty_legendary"]),
+        };
+        if (!singleShotUsesRechamberReload)
+            map.Add(("rechamber", ["rechamber", "rechamber_common"]));
+        map.AddRange([
+            ("reload", staticReloadLauncher ? ["holster"] : singleShotUsesRechamberReload ? ["rechamber", "reload", "reload_legendary"] : ["reload", "reload_legendary"]),
+            ("reload_empty", staticReloadLauncher ? ["holster"] : singleShotUsesRechamberReload ? ["rechamber", "reload_empty", "reload_empty_legendary"] : ["reload_empty", "reload_empty_legendary"]),
             ("draw", ["draw", "draw_first"]),
             ("holster", ["holster"]),
             ("gl_idle", ["gl_idle"]),
@@ -2034,7 +2819,7 @@ public static partial class Cw25Lua
             ("gl_fromgrenade", ["gl_fromgrenade"]),
             ("gl_draw", ["gl_draw"]),
             ("gl_holster", ["gl_holster"]),
-        };
+        ]);
         if (isShotgun)
         {
             map.Add(("reload_start", ["reload_start"]));
@@ -2085,27 +2870,33 @@ public static partial class Cw25Lua
             .ToArray();
 
         var isEmpty = key.Contains("empty", StringComparison.OrdinalIgnoreCase);
+        float? clipIn = null;
         float? soundSeat = null;
         if (events.Length > 0)
         {
+            clipIn = events.Where(e => e.Sound.Contains("clipin") || e.Sound.Contains("magin") || e.Sound.Contains("_load"))
+                .Select(e => (float?)e.Time).LastOrDefault();
             if (isEmpty)
             {
-                var bolt = events.Where(e => e.Sound.Contains("hit_empty") || e.Sound.Contains("chamber") || e.Sound.Contains("bolt") || e.Sound.Contains("charge"))
+                // Open-bolt guns (FHR-40, Atlas) play chamber_open at ~0.16s BEFORE pulling out the empty magazine;
+                // only treat a bolt/chamber release as the ammo-ready seat if it occurs AFTER magazine insertion.
+                var minBoltTime = clipIn ?? 0.35f;
+                var bolt = events.Where(e => !e.Sound.Contains("open")
+                        && e.Time >= minBoltTime
+                        && (e.Sound.Contains("hit_empty") || e.Sound.Contains("chamber") || e.Sound.Contains("bolt") || e.Sound.Contains("charge") || e.Sound.Contains("close")))
                     .Select(e => (float?)e.Time).LastOrDefault();
                 soundSeat = bolt;
             }
-            if (soundSeat is null)
+            if (soundSeat is null && clipIn is { } ci)
             {
-                var clipIn = events.Where(e => e.Sound.Contains("clipin") || e.Sound.Contains("magin"))
-                    .Select(e => (float?)e.Time).LastOrDefault();
-                if (clipIn is { } ci) soundSeat = ci + (isEmpty ? 0.25f : 0.067f);
+                soundSeat = ci + (isEmpty ? 0.25f : 0.067f);
             }
         }
 
         float time;
         if (isEmpty && soundSeat is { } emptyBolt && emptyBolt > 0.1f && emptyBolt < duration)
             time = emptyBolt;
-        else if (seq.MagFrame is { } m && m > 0 && m < seq.Frames - 3)
+        else if (seq.MagFrame is { } m && m > 0 && m < seq.Frames - 3 && (clipIn is null || m / Fps >= clipIn.Value - 0.15f))
             time = Math.Min(duration, m / Fps);
         else if (soundSeat is { } ss && ss > 0.1f && ss < duration)
             time = ss;
@@ -2113,6 +2904,9 @@ public static partial class Cw25Lua
             time = Math.Min(duration, m2 / Fps);
         else
             time = duration * 0.7f;
+
+        if (clipIn is { } ciFloor && time < ciFloor)
+            time = Math.Min(duration, ciFloor + 0.067f);
 
         var endEv = events.Where(e => e.Sound.Contains("reload_end") || e.Sound.Contains("end_plr"))
             .Select(e => (float?)e.Time).LastOrDefault();

@@ -101,8 +101,11 @@ public static partial class QcProjectGenerator
         view.AppendLine($"$origin {Number(viewOrigin.X)} {Number(viewOrigin.Y)} {Number(viewOrigin.Z)} -90");
         view.AppendLine("$include \"meshes.qc\"\n$include \"bones.qci\"\n$include \"bones_chands.qci\"\n$include \"attachments.qc\"");
         view.Append(common);
-        view.AppendLine("$ikchain rhand \"j_wrist_ri\" knee 0.707 0.707 0");
-        view.AppendLine("$ikchain lhand \"j_wrist_le\" knee 0.707 0.707 0");
+        if (target != QcTarget.Cw25)
+        {
+            view.AppendLine("$ikchain rhand \"j_wrist_ri\" knee 0.707 0.707 0");
+            view.AppendLine("$ikchain lhand \"j_wrist_le\" knee 0.707 0.707 0");
+        }
         // aim param is always declared for MW Base / ARC9; CW 2.5 uses procedural sights and only declares grip pose parameters.
         foreach (var param in poseParameters) view.AppendLine($"$poseparameter \"{param}\" 0 1 loop 0");
         if (target != QcTarget.Cw25 || layers.Count > 0) view.AppendLine("$include \"additives/_reference.qc\"");
