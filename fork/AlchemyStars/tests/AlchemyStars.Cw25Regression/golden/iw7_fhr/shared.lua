@@ -217,6 +217,10 @@ SWEP.ReloadTime_Empty = 1.65
 SWEP.ReloadHalt = 2.083
 SWEP.ReloadHalt_Empty = 2.283
 SWEP.SnapToIdlePostReload = false
+SWEP.CodRuntimeVersion = 1
+if CLIENT and (not CodIW7Runtime or (CodIW7Runtime.Version or 0) < SWEP.CodRuntimeVersion) then
+    MsgC(Color(255, 120, 60), "[CoD IW7] ", SWEP.PrintName or "cw_iw7_fhr", " 需要运行时 v", SWEP.CodRuntimeVersion, "，当前 ", CodIW7Runtime and CodIW7Runtime.Version or "无", "\n")
+end
 
 function SWEP:codHasSightAttachment()
     if not self.ActiveAttachments then return false end
@@ -237,21 +241,5 @@ function SWEP:IndividualThink()
             end
 end
 if CLIENT then
-    local codIronDot = Material("cod_attachments/reticles/reticle_reflex_default2")
     SWEP.CodIronReticle = true
-
-    hook.Add("HUDPaint", "CodIronReticle", function()
-        local ply = LocalPlayer()
-        local wep = IsValid(ply) and ply:GetActiveWeapon()
-        if not IsValid(wep) or wep.CodAkimbo or not wep.CodIronReticle or not wep.isAiming or not wep:isAiming() then return end
-        if wep:codHasSightAttachment() or (wep.isReloading and wep:isReloading()) then return end
-        local diff = wep:getDifferenceToAimPos(wep.IronsightPos, wep.IronsightAng, 1)
-        if diff <= 0.9 or diff >= 1.1 then return end
-        local alpha = (0.13 - math.Clamp(math.Distance(1, 1, diff, diff), 0, 0.13)) / 0.13 * 255
-        local aim = (EyePos() + wep:getReticleAngles():Forward() * 100):ToScreen()
-        local size = math.Round(ScrH() * 0.045)
-        surface.SetMaterial(codIronDot)
-        surface.SetDrawColor(255, 60, 40, alpha)
-        surface.DrawTexturedRect(aim.x - size * 0.5, aim.y - size * 0.5, size, size)
-    end)
 end

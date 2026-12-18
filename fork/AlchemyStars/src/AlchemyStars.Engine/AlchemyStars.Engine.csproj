@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Qc\ValveBipedBones.qci" LogicalName="ValveBipedBones.qci" />
+    <EmbeddedResource Include="Qc\Lua\cw_cod_iw7_runtime.lua" LogicalName="cw_cod_iw7_runtime.lua" />
   </ItemGroup>
 
   <ItemGroup>

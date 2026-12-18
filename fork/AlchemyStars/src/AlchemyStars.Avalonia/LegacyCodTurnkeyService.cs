@@ -758,6 +758,7 @@ internal static partial class LegacyCodTurnkeyService
             if (Directory.Exists(src))
                 CopyDirectory(src, Path.Combine(addonDir, runtimeFolder));
         }
+        Cw25Runtime.CleanOlderFiles(Path.Combine(addonDir, "lua"));
     }
 
     public static async Task CompileQcsAndDeployAsync(
@@ -821,12 +822,7 @@ internal static partial class LegacyCodTurnkeyService
             CopyDirectory(compiledModels, Path.Combine(addonDir, "models"));
 
             // Deploy runtime GMod assets from sourceOutputDir into addonDir (skipping intermediate QC/SMD folders)
-            foreach (var runtimeFolder in new[] { "lua", "materials", "sound", "particles" })
-            {
-                var src = Path.Combine(sourceOutputDir, runtimeFolder);
-                if (Directory.Exists(src))
-                    CopyDirectory(src, Path.Combine(addonDir, runtimeFolder));
-            }
+            DeployRuntimeAssets(sourceOutputDir, addonDir);
         }
         finally
         {
