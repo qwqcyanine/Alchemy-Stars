@@ -19,6 +19,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="AlchemyStars.Cw25Regression" />
+    <InternalsVisibleTo Include="AlchemyStars.Avalonia" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="SkiaSharp" Version="3.119.4" />
   </ItemGroup>
 

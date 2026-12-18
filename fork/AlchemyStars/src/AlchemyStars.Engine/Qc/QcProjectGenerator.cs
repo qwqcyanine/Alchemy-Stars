@@ -1247,7 +1247,7 @@ public static partial class QcProjectGenerator
         return null;
     }
 
-    private static HashSet<string>? InferAllowedPackClassesFromStats(Cod20Stats.Weapon? codStats, string weaponName)
+    internal static HashSet<string>? InferAllowedPackClassesFromStats(Cod20Stats.Weapon? codStats, string weaponName)
     {
         if (codStats?.Attachments is not { Length: > 0 } atts) return null;
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1297,7 +1297,7 @@ public static partial class QcProjectGenerator
         return "att_cod_suppressor_4";
     }
 
-    private static List<Cw25PackPart> NormalizeCw25MuzzleSelection(List<Cw25PackPart> cwPack, Cod20Stats.Weapon? codStats, string weaponName)
+    internal static List<Cw25PackPart> NormalizeCw25MuzzleSelection(List<Cw25PackPart> cwPack, Cod20Stats.Weapon? codStats, string weaponName)
     {
         var muzzles = cwPack.Where(p => p.Category.Equals("muzzles", StringComparison.OrdinalIgnoreCase)).ToList();
         if (muzzles.Count <= 1) return cwPack;
