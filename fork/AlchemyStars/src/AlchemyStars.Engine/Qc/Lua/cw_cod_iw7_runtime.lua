@@ -687,6 +687,19 @@ if CLIENT then
         "j_b_loader", "j_b_loader_top"
     }
     local codUnitVec = Vector(1, 1, 1)
+    local BONE_RECHAMBER_IS_RELOAD = 1
+    local BONE_SWAP_MAGS = 2
+    local BONE_SHELL_RELOAD_ONLY = 4
+    local BONE_ENBLOC_CLIP = 8
+
+    -- Compatibility fallback only for weapons generated before runtime v2 (where SWEP.CodBoneRules was not emitted).
+    local LEGACY_BONE_RULES = {
+        cw_iw7_ba50cal = BONE_RECHAMBER_IS_RELOAD,
+        cw_iw7_nrg = BONE_SWAP_MAGS,
+        cw_iw7_spasc = BONE_SHELL_RELOAD_ONLY,
+        cw_iw7_spas = BONE_SHELL_RELOAD_ONLY,
+        cw_iw7_m1 = BONE_ENBLOC_CLIP,
+    }
 
     local function codGetBoneMap(vm)
         local mdl = vm:GetModel() or ""
@@ -790,7 +803,13 @@ if CLIENT then
             setBoneVis(vm, map.rocket, false)
         end
 
-        local cls = tostring(wep:GetClass() or "")
+        local rules = wep.CodBoneRules
+        if rules == nil and (wep.CodRuntimeVersion or 0) < 2 then
+            rules = LEGACY_BONE_RULES[tostring(wep:GetClass() or "")] or 0
+        else
+            rules = rules or 0
+        end
+
         local seq = string.lower(tostring(vm:GetSequenceName(vm:GetSequence()) or wep.Sequence or ""))
         local isGlReload = string.find(seq, "gl_reload", 1, true) ~= nil
         local isRechamber = string.find(seq, "rechamber", 1, true) ~= nil
@@ -798,11 +817,11 @@ if CLIENT then
         local isReload = (not isGlReload) and (
             string.find(seq, "reload", 1, true) ~= nil
             or string.find(seq, "insert", 1, true) ~= nil
-            or (cls == "cw_iw7_ba50cal" and isRechamber)
+            or (bit.band(rules, BONE_RECHAMBER_IS_RELOAD) ~= 0 and isRechamber)
         )
 
-        -- Howitzer (iw7_nrg) swaps j_mag1 (stowed reload grenade) and j_mag2 (active breech grenade).
-        if cls == "cw_iw7_nrg" then
+        -- Oni (iw7_nrg; legacy comment mislabeled as Howitzer) swaps j_mag1 (stowed reload cell) and j_mag2 (active cell).
+        if bit.band(rules, BONE_SWAP_MAGS) ~= 0 then
             setBoneVis(vm, map.mag1, isReload)
             setBoneVis(vm, map.mag2, true)
         else
@@ -926,7 +945,7 @@ if CLIENT then
             setBoneVis(vm, map.longshotAmmo, displayClip >= 1 or isReload)
             setBoneVis(vm, map.shell, isRechamber or isReload)
         elseif map.shell then
-            if wep.ShotgunReload or cls == "cw_iw7_spasc" or cls == "cw_iw7_spas" then
+            if wep.ShotgunReload or bit.band(rules, BONE_SHELL_RELOAD_ONLY) ~= 0 then
                 setBoneVis(vm, map.shell, isReload)
             else
                 setBoneVis(vm, map.shell, displayClip >= 1 or isReload or isRechamber)
@@ -935,7 +954,7 @@ if CLIENT then
         if map.m1Round then
             setBoneVis(vm, map.m1Round, displayClip >= 1)
         end
-        if cls == "cw_iw7_m1" and map.m1Clip then
+        if bit.band(rules, BONE_ENBLOC_CLIP) ~= 0 and map.m1Clip then
             setBoneVis(vm, map.m1Clip, clip > 0 or isReload or isFireLast)
         end
     end

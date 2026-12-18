@@ -415,7 +415,9 @@ public static partial class Cw25Lua
                 dexDetach.AppendLine().Append("        if self.updateCodAnimations then self:updateCodAnimations() end");
             }
 
-            var iw7Atts = weapon.CodStats is { Attachments: { Length: > 0 } list } && weapon.CodStats.Name.StartsWith("iw7_", StringComparison.OrdinalIgnoreCase)
+            var weaponProfile = Iw7WeaponProfiles.Resolve(weapon.CodStats?.Name, weapon.Name);
+            var iw7Atts = weapon.CodStats is { Attachments: { Length: > 0 } list }
+                && (weaponProfile is not null || weapon.CodStats.Name.StartsWith("iw7_", StringComparison.OrdinalIgnoreCase))
                 ? list : null;
             // Dexterity is an IW7 perk (faster reload); only offered when the gun has CoD's fast reload clips to show it.
             if (iw7Atts is null || hasFastRel)
@@ -507,7 +509,7 @@ public static partial class Cw25Lua
                     EmitTrait($"att_{id}_perk_grip", "grip", "Grip", "Grip", "{RecoilMult = -0.15}",
                         "-15% Recoil.", "", "", codPerkAtts);
                 if (string.Equals(weapon.CodStats?.WeapClass, "sniper", StringComparison.OrdinalIgnoreCase)
-                    || weapon.Name.Contains("m1c", StringComparison.OrdinalIgnoreCase))
+                    || weaponProfile?.MarksmanPerk == true)
                     EmitTrait($"att_{id}_perk_marksman", "marksman", "Marksman", "Marksman", "{RecoilMult = -0.25, MaxSpreadIncMult = -0.15}",
                         "Reduced sniper recoil & flinch.", "", "", codPerkAtts);
             }
@@ -641,23 +643,21 @@ public static partial class Cw25Lua
         IReadOnlyList<string>? extraAmmoAtts = null, IReadOnlyList<string>? codPerkAtts = null)
     {
         var ammo = AmmoType(weapon);
-        var weapClass = weapon.CodStats?.WeapClass ?? "";
-        var isIw7 = weapon.CodStats?.Name.StartsWith("iw7_", StringComparison.OrdinalIgnoreCase) == true
-            || weapon.Name.StartsWith("iw7_", StringComparison.OrdinalIgnoreCase);
-        var isLauncher = weapClass is "rocketlauncher" or "grenade" || weapon.Name.Contains("_la_", StringComparison.OrdinalIgnoreCase);
-        var isRocketLauncher = weapClass == "rocketlauncher" || weapon.Name.Contains("_la_", StringComparison.OrdinalIgnoreCase);
-        var isGrenadeLauncher = weapClass == "grenade";
-        var isPlasmaLauncher = isLauncher && weapon.Name.Contains("chargeshot", StringComparison.OrdinalIgnoreCase);
-        var isBioLauncher = isLauncher && weapon.Name.Contains("venomx", StringComparison.OrdinalIgnoreCase);
-        var launcherKind = isPlasmaLauncher ? "plasma" : isBioLauncher ? "bio" : weapClass == "grenade" ? "grenade" : "rocket";
+        var traits = Cw25Traits.Resolve(weapon.CodStats, weapon.Name, ammo);
+        var isIw7 = traits.IsIw7;
+        var isLauncher = traits.IsLauncher;
+        var isRocketLauncher = traits.IsRocketLauncher;
+        var isGrenadeLauncher = traits.IsGrenadeLauncher;
+        var isPlasmaLauncher = traits.IsPlasmaLauncher;
+        var isBioLauncher = traits.IsBioLauncher;
+        var launcherKind = traits.LauncherKind;
         var blastRadius = launcherKind switch { "rocket" => 250, "plasma" => 235, "bio" => 220, _ => 225 };
-        var isLongshotHybrid = weapon.CodStats?.Name.StartsWith("iw7_longshot", StringComparison.OrdinalIgnoreCase) == true
-            || weapon.Name.Equals("iw7_longshot", StringComparison.OrdinalIgnoreCase);
-        var isShotgun = !isLauncher && !isLongshotHybrid && (ammo == "12 Gauge" || weapClass == "spread" || weapon.Name.Contains("_sh_", StringComparison.OrdinalIgnoreCase));
-        var isPistol = !isLauncher && (weapClass == "pistol" || weapon.Name.Contains("_pi_", StringComparison.OrdinalIgnoreCase) || weapon.Name.Contains("pistol", StringComparison.OrdinalIgnoreCase));
-        var isSniper = !isLauncher && (isLongshotHybrid || weapClass == "sniper" || weapon.Name.Contains("_sn_", StringComparison.OrdinalIgnoreCase));
-        var isSmg = !isLauncher && (weapClass == "smg" || weapon.Name.Contains("_sm_", StringComparison.OrdinalIgnoreCase) || weapon.Name.Contains("rvn", StringComparison.OrdinalIgnoreCase));
-        var isEnergy = IsEnergy(weapon);
+        var isLongshotHybrid = traits.IsLongshotHybrid;
+        var isShotgun = traits.IsShotgun;
+        var isPistol = traits.IsPistol;
+        var isSniper = traits.IsSniper;
+        var isSmg = traits.IsSmg;
+        var isEnergy = traits.IsEnergy;
         var rawPrintName = weapon.PrintName.Length > 0 ? weapon.PrintName
             : weapon.CodStats?.DisplayName is { Length: > 0 } dn && !dn.StartsWith("WEAPON_", StringComparison.OrdinalIgnoreCase) ? dn
             : weapon.Name;
@@ -697,13 +697,12 @@ public static partial class Cw25Lua
         var dMin = weapon.CodStats?.Damage.LastOrDefault(d => d > 0) ?? 0;
         var fallOff = !isLauncher && dMin > 0 && dMin < damage ? Math.Clamp(1f - (float)dMin / damage, 0.1f, 0.7f) : (float?)null;
 
-        var wpnKey = (weapon.CodStats?.Name ?? weapon.Name).ToLowerInvariant();
-        var isRevolver = wpnKey.Contains("iw7_mag", StringComparison.Ordinal) || wpnKey.Contains("revolver", StringComparison.Ordinal);
+        var isRevolver = traits.IsRevolver;
         var isSingleShotBreech = clipSize <= 1 && !isLauncher;
-        var isEnBloc = wpnKey.Contains("iw7_m1", StringComparison.Ordinal);
-        var isLmg = weapClass == "mg" || wpnKey.Contains("lmg", StringComparison.Ordinal) || wpnKey.Contains("mauler", StringComparison.Ordinal);
+        var isEnBloc = traits.IsEnBloc;
+        var isLmg = traits.IsLmg;
         var hasShotgunLoopReload = isShotgun && weapon.Sequences.ContainsKey("reload_start");
-        var isTubeOrLeverShotgun = hasShotgunLoopReload || wpnKey.Contains("mod2187", StringComparison.Ordinal);
+        var isTubeOrLeverShotgun = hasShotgunLoopReload || traits.IsTubeFed;
         var chamberable = !isLauncher && !isEnergy && !isRevolver && !isSingleShotBreech && !isEnBloc && !isLmg && !isTubeOrLeverShotgun && clipSize > 2;
         var noShells = isEnergy || isLauncher || isRevolver || isSingleShotBreech;
         var shellKind = isShotgun ? "shotshell" : (isPistol || isSmg) ? "smallshell" : "mainshell";
@@ -712,20 +711,11 @@ public static partial class Cw25Lua
             ? "\nSWEP.NoShells = true"
             : $"\nSWEP.Shell = \"{shellKind}\"" + (shellDelay > 0f ? $"\nSWEP.ShellDelay = {Num(shellDelay)}" : "");
 
-        var (muzzleVel, bulletDrag) = isLauncher ? (0, 0f)
-            : isEnergy ? (isSniper ? (1480, 0.000005f) : isShotgun ? (960, 0.000018f) : (isSmg || isPistol) ? (1180, 0.000008f) : (1320, 0.000006f))
-            : wpnKey.Contains("gauss", StringComparison.Ordinal) ? (1520, 0.000006f)
-            : (isSniper && !isEnBloc) ? (960, 0.000022f)
-            : isEnBloc ? (865, 0.000028f)
-            : isShotgun ? (420, 0.00014f)
-            : (wpnKey.Contains("ar57", StringComparison.Ordinal) || wpnKey.Contains("fhr", StringComparison.Ordinal)) ? (715, 0.000048f)
-            : isSmg ? (465, 0.000072f)
-            : isPistol ? ((isRevolver || wpnKey.Contains("udm", StringComparison.Ordinal)) ? (455, 0.000078f) : (415, 0.000085f))
-            : isLmg ? (880, 0.000035f)
-            : (915, 0.000034f);
+        var (muzzleVel, bulletDrag) = traits.ResolveBallistics();
         var ballisticsLines = isLauncher
             ? ""
             : $"\nSWEP.MuzzleVelocity = {muzzleVel}\nSWEP.MuzzleVelocityConverted = {Num(muzzleVel * 39.37f)}\nSWEP.BulletDrag = {bulletDrag.ToString("0.######", CultureInfo.InvariantCulture)}";
+        var boneRulesLine = traits.BoneRules != Iw7BoneRules.None ? $"\nSWEP.CodBoneRules = {(int)traits.BoneRules}" : "";
 
         var isStaticReloadLauncher = isLauncher
             && (!weapon.Sequences.TryGetValue("reload", out var lRelSeq) || lRelSeq.Frames <= 2)
@@ -781,9 +771,7 @@ public static partial class Cw25Lua
         var opticPosLines = BuildOpticPositions(weapon.OpticSights);
         var slotTable = BuildSlots(slots, isShotgun, extraAmmoAtts, codPerkAtts, iw7: isIw7);
 
-        var wantsFactoryScope = isSniper
-            || weapon.CodStats?.Name.StartsWith("iw7_vr", StringComparison.OrdinalIgnoreCase) == true
-            || weapon.Name.Equals("iw7_vr", StringComparison.OrdinalIgnoreCase);
+        var wantsFactoryScope = traits.WantsFactoryScope;
         var defaultSightAtt = wantsFactoryScope
             ? (weapon.PackParts ?? [])
                 .Where(p => p.Category.Equals("sights", StringComparison.OrdinalIgnoreCase)
@@ -1182,7 +1170,7 @@ public static partial class Cw25Lua
             SWEP.Damage = {{{damage}}}
             SWEP.CanPenetrate = {{{(isLauncher ? "false" : "true")}}}
             SWEP.Chamberable = {{{(chamberable ? "true" : "false")}}}
-            SWEP.PenMod = {{{Num(penMod)}}}{{{ballisticsLines}}}{{{(isIw7 ? "\nSWEP.CodIW7 = true" : "")}}}{{{(isEnergy ? "\nSWEP.CodEnergy = true\nSWEP.CodAutoRecharge = 0.45\nSWEP.CanRicochet = true\nSWEP.RicochetMaxDot = 0.45\nSWEP.RicochetDamageMult = 0.85" : "")}}}{{{shellConfigLines}}}
+            SWEP.PenMod = {{{Num(penMod)}}}{{{ballisticsLines}}}{{{(isIw7 ? "\nSWEP.CodIW7 = true" : "")}}}{{{boneRulesLine}}}{{{(isEnergy ? "\nSWEP.CodEnergy = true\nSWEP.CodAutoRecharge = 0.45\nSWEP.CanRicochet = true\nSWEP.RicochetMaxDot = 0.45\nSWEP.RicochetDamageMult = 0.85" : "")}}}{{{shellConfigLines}}}
             {{{BuildEffectiveRangeOverride(rangeInches, fallOff)}}}SWEP.DeployTime = {{{Num(deployTime)}}}
 
             SWEP.ReloadSpeed = 1
@@ -2000,14 +1988,17 @@ public static partial class Cw25Lua
 
     private static string AmmoType(Cw25Weapon weapon)
     {
-        if (weapon.CodStats?.WeapClass == "rocketlauncher" || weapon.Name.Contains("_la_", StringComparison.OrdinalIgnoreCase))
+        var profile = Iw7WeaponProfiles.Resolve(weapon.CodStats?.Name, weapon.Name);
+        if (profile?.Launcher is Iw7Launcher.Rocket or Iw7Launcher.Plasma
+            || weapon.CodStats?.WeapClass == "rocketlauncher"
+            || Cw25Traits.HasGenericToken(profile, weapon.CodStats?.WeapClass ?? "", weapon.Name, "_la_"))
             return "RPG_Round";
-        if (weapon.CodStats?.WeapClass == "grenade")
+        if (profile?.Launcher is Iw7Launcher.Grenade or Iw7Launcher.Bio || weapon.CodStats?.WeapClass == "grenade")
             return "SMG1_Grenade";
         // IW7: HL2 ammo pools per class (no real-world calibers); every energy weapon shares one energy cell pool.
-        if (weapon.CodStats is { } cod && cod.Name.StartsWith("iw7_", StringComparison.OrdinalIgnoreCase))
+        if (weapon.CodStats is { } cod && (profile is not null || cod.Name.StartsWith("iw7_", StringComparison.OrdinalIgnoreCase)))
         {
-            if (IsEnergy(weapon)) return EnergyAmmo;
+            if (Cw25Traits.IsEnergyWeapon(cod, profile)) return EnergyAmmo;
             return cod.WeapClass switch
             {
                 "pistol" => "Pistol",
@@ -2035,14 +2026,8 @@ public static partial class Cw25Lua
 
     internal const string EnergyAmmo = "CodEnergyCell";
 
-    /// <summary>
-    /// IW7 energy weapons (Volk, R3K, R-VN, EBR-800, Titan, X-Eon, Type-2, Erad, EMC, Oni, R.A.W.) are penetrate_type 5 in the
-    /// weapon defs; DCM-8 (pen 0 like every shotgun) is told apart by its energy suppressor, the Banshee by being the sonic gun.
-    /// </summary>
-    internal static bool IsEnergy(Cw25Weapon weapon) => weapon.CodStats is { } cod
-        && (cod.PenetrateType == 5
-            || cod.AllowedViewModels?.Any(vm => vm.Contains("suppressor_energy", StringComparison.OrdinalIgnoreCase)) == true
-            || cod.Name.Equals("iw7_sonic_mp", StringComparison.OrdinalIgnoreCase));
+    internal static bool IsEnergy(Cw25Weapon weapon) =>
+        weapon.CodStats is { } cod && Cw25Traits.IsEnergyWeapon(cod, Iw7WeaponProfiles.Resolve(cod.Name, weapon.Name));
 
     /// <summary>PenMod from IW7 penetrate_type: 0 none (shotguns), 1 small, 2 medium, 3 large, 5 energy (weak, but ricochets).</summary>
     private static float PenModOf(Cod20Stats.Weapon? cod, float fallback) => cod?.PenetrateType switch

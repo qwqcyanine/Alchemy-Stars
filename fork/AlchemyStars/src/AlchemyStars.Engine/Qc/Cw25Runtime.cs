@@ -11,7 +11,7 @@ namespace AlchemyStars.Engine;
 public static class Cw25Runtime
 {
     /// <summary>Increment whenever <c>Qc/Lua/cw_cod_iw7_runtime.lua</c> changes (enforced by regression test).</summary>
-    public const int Version = 1;
+    public const int Version = 2;
 
     public const string LegacyFileName = "cw_cod_iw7_common.lua";
     public const string FilePrefix = "cw_cod_iw7_runtime_v";

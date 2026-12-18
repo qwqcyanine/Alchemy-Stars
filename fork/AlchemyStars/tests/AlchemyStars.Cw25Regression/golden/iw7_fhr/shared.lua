@@ -217,7 +217,7 @@ SWEP.ReloadTime_Empty = 1.65
 SWEP.ReloadHalt = 2.083
 SWEP.ReloadHalt_Empty = 2.283
 SWEP.SnapToIdlePostReload = false
-SWEP.CodRuntimeVersion = 1
+SWEP.CodRuntimeVersion = 2
 if CLIENT and (not CodIW7Runtime or (CodIW7Runtime.Version or 0) < SWEP.CodRuntimeVersion) then
     MsgC(Color(255, 120, 60), "[CoD IW7] ", SWEP.PrintName or "cw_iw7_fhr", " 需要运行时 v", SWEP.CodRuntimeVersion, "，当前 ", CodIW7Runtime and CodIW7Runtime.Version or "无", "\n")
 end

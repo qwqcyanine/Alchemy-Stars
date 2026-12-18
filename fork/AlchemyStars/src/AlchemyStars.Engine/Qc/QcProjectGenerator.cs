@@ -782,7 +782,7 @@ public static partial class QcProjectGenerator
                     || (!isSniperClass && bones.Contains("tag_reticle_invis"));
                 if (ironReticle) notes.Add("CW 2.5: built-in holo iron sight, drawing the IW7 reflex dot");
                 var integratedM203 = (codStats?.Attachments?.Contains("glarclassic", StringComparer.OrdinalIgnoreCase) == true
-                    || weaponName.Contains("arclassic", StringComparison.OrdinalIgnoreCase))
+                    || Iw7WeaponProfiles.Resolve(codStats?.Name, weaponName)?.IntegratedGl == true)
                     && cwSequences.ContainsKey("gl_fire") && cwSequences.ContainsKey("gl_reload");
                 (Vector3 Pos, Vector3 Ang)? m203Sight = null;
                 if (integratedM203)
@@ -1251,10 +1251,8 @@ public static partial class QcProjectGenerator
     {
         if (codStats?.Attachments is not { Length: > 0 } atts) return null;
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var wpn = (codStats.Name + "_" + weaponName).ToLowerInvariant();
-        var isEnergy = atts.Any(a => a.Contains("reflect", StringComparison.OrdinalIgnoreCase) || a.Contains("fusion", StringComparison.OrdinalIgnoreCase))
-            || wpn.Contains("lmg03") || wpn.Contains("sdflmg") || wpn.Contains("sdfar") || wpn.Contains("fmg") || wpn.Contains("ake")
-            || wpn.Contains("rvn") || wpn.Contains("erad") || wpn.Contains("sdfshotty") || wpn.Contains("sonic") || wpn.Contains("emc") || wpn.Contains("nrg");
+        var profile = Iw7WeaponProfiles.Resolve(codStats.Name, weaponName);
+        var isEnergy = Cw25Traits.IsEnergyWeapon(codStats, profile);
         foreach (var raw in atts)
         {
             var a = raw.ToLowerInvariant();
@@ -1265,47 +1263,22 @@ public static partial class QcProjectGenerator
             else if (a.StartsWith("acog")) set.Add(a.Contains("noalt") ? "att_cod_acogdigital_sniper" : "att_cod_acogdigital");
             else if (a.StartsWith("hybrid") || a.StartsWith("vmh")) set.Add(a.Contains("noalt") ? "att_cod_vmh_noalt" : "att_cod_vmh");
             else if (a.Contains("silencer") || a.Contains("suppressor"))
-                set.Add(PickPreferredCw25Suppressor(wpn, codStats.WeapClass, isEnergy));
+                set.Add(Cw25Traits.PickPreferredSuppressor(codStats.WeapClass, isEnergy, profile));
             else if (a.StartsWith("grip") && !a.StartsWith("griphide"))
-            {
-                var cls = (codStats.WeapClass ?? "").ToLowerInvariant();
-                set.Add(wpn.Contains("ar57") ? "att_cod_ar57_foregrip"
-                    : wpn.Contains("sdfar") ? "att_cod_sdfar_foregrip"
-                    : cls is "smg" or "spread" ? "att_cod_foregrip_3"
-                    : cls == "mg" ? "att_cod_foregrip_4"
-                    : "att_cod_foregrip_2");
-            }
+                set.Add(Cw25Traits.PickPreferredForegrip(codStats.WeapClass, profile));
         }
-        if (wpn.Contains("ba50") || wpn.Contains("dbl50")) set.Add("att_cod_dbl50_scope");
-        else if (wpn.Contains("kbs")) set.Add("att_cod_kbsniper_scope");
-        else if (wpn.Contains("cheytac") || wpn.Contains("m200")) set.Add("att_cod_m200_scope");
-        else if (wpn.Contains("iw7_m8")) set.Add("att_cod_m8garandscope");
-        else if (wpn.Contains("longshot")) set.Add("att_cod_shotgun_sniper_scope");
-        else if (wpn.Contains("iw7_m1")) set.Add("att_cod_m1_legendary_scope");
-        else if (wpn.Contains("iw7_vr")) set.Add("att_cod_vr_rifle_scope_mp");
+        if (profile?.FactoryScope is { } factoryScope)
+            set.Add(factoryScope);
         return set.Count > 0 ? set : null;
-    }
-
-    private static string PickPreferredCw25Suppressor(string wpn, string? weapClass, bool isEnergy)
-    {
-        if (wpn.Contains("crdb")) return "att_cod_crdb_silencer";
-        if (isEnergy) return "att_cod_suppressor_energy_1";
-        if (wpn.Contains("iw7_m1")) return "att_cod_suppressor_m1";
-        var cls = (weapClass ?? "").ToLowerInvariant();
-        if (cls == "pistol") return "att_cod_suppressor_1";
-        if (cls is "smg" or "spread") return "att_cod_suppressor_5";
-        return "att_cod_suppressor_4";
     }
 
     internal static List<Cw25PackPart> NormalizeCw25MuzzleSelection(List<Cw25PackPart> cwPack, Cod20Stats.Weapon? codStats, string weaponName)
     {
         var muzzles = cwPack.Where(p => p.Category.Equals("muzzles", StringComparison.OrdinalIgnoreCase)).ToList();
         if (muzzles.Count <= 1) return cwPack;
-        var wpn = ((codStats?.Name ?? "") + "_" + weaponName).ToLowerInvariant();
-        var isEnergy = (codStats?.Attachments?.Any(a => a.Contains("reflect", StringComparison.OrdinalIgnoreCase) || a.Contains("fusion", StringComparison.OrdinalIgnoreCase)) == true)
-            || wpn.Contains("lmg03") || wpn.Contains("sdflmg") || wpn.Contains("sdfar") || wpn.Contains("fmg") || wpn.Contains("ake")
-            || wpn.Contains("rvn") || wpn.Contains("erad") || wpn.Contains("sdfshotty") || wpn.Contains("sonic") || wpn.Contains("emc") || wpn.Contains("nrg");
-        var preferred = PickPreferredCw25Suppressor(wpn, codStats?.WeapClass, isEnergy);
+        var profile = Iw7WeaponProfiles.Resolve(codStats?.Name, weaponName);
+        var isEnergy = Cw25Traits.IsEnergyWeapon(codStats, profile);
+        var preferred = Cw25Traits.PickPreferredSuppressor(codStats?.WeapClass, isEnergy, profile);
         var chosen = muzzles.FirstOrDefault(m => m.Class.Equals(preferred, StringComparison.OrdinalIgnoreCase)) ?? muzzles[0];
         return cwPack.Where(p => !p.Category.Equals("muzzles", StringComparison.OrdinalIgnoreCase) || p.Class.Equals(chosen.Class, StringComparison.OrdinalIgnoreCase)).ToList();
     }

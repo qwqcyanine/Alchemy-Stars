@@ -181,6 +181,7 @@ SWEP.MuzzleVelocity = 960
 SWEP.MuzzleVelocityConverted = 37795.2
 SWEP.BulletDrag = 0.000022
 SWEP.CodIW7 = true
+SWEP.CodBoneRules = 1
 SWEP.NoShells = true
 SWEP.EffectiveRange = 2048.027
 SWEP.DamageFallOff = 0.35
@@ -203,7 +204,7 @@ SWEP.ReloadTime_Empty = 1.267
 SWEP.ReloadHalt = 2.2
 SWEP.ReloadHalt_Empty = 2.2
 SWEP.SnapToIdlePostReload = false
-SWEP.CodRuntimeVersion = 1
+SWEP.CodRuntimeVersion = 2
 if CLIENT and (not CodIW7Runtime or (CodIW7Runtime.Version or 0) < SWEP.CodRuntimeVersion) then
     MsgC(Color(255, 120, 60), "[CoD IW7] ", SWEP.PrintName or "cw_iw7_ba50cal", " 需要运行时 v", SWEP.CodRuntimeVersion, "，当前 ", CodIW7Runtime and CodIW7Runtime.Version or "无", "\n")
 end

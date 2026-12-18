@@ -184,6 +184,7 @@ SWEP.MuzzleVelocity = 420
 SWEP.MuzzleVelocityConverted = 16535.4
 SWEP.BulletDrag = 0.00014
 SWEP.CodIW7 = true
+SWEP.CodBoneRules = 4
 SWEP.Shell = "shotshell"
 SWEP.ShellDelay = 0.48
 SWEP.EffectiveRange = 255.905
@@ -211,7 +212,7 @@ SWEP.ShotgunReload = true
 SWEP.ReloadStartTime = 0.533
 SWEP.InsertShellTime = 0.6
 SWEP.ReloadFinishWait = 0.8
-SWEP.CodRuntimeVersion = 1
+SWEP.CodRuntimeVersion = 2
 if CLIENT and (not CodIW7Runtime or (CodIW7Runtime.Version or 0) < SWEP.CodRuntimeVersion) then
     MsgC(Color(255, 120, 60), "[CoD IW7] ", SWEP.PrintName or "cw_iw7_spasc", " 需要运行时 v", SWEP.CodRuntimeVersion, "，当前 ", CodIW7Runtime and CodIW7Runtime.Version or "无", "\n")
 end
