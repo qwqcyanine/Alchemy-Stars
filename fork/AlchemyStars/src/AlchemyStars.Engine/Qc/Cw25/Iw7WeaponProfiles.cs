@@ -9,6 +9,21 @@ internal enum Iw7Launcher
     Grenade,
 }
 
+internal enum Iw7AltModeKind
+{
+    None = 0,
+    /// <summary>RPR Evo (iw7_ripper): 900 RPM SMG &lt;-&gt; slower high-damage Assault Rifle (scope_on / scope_off + *_ar sequences).</summary>
+    RipperAr,
+    /// <summary>EBR-800 (iw7_m8): Semi-auto Energy Sniper &lt;-&gt; Full-auto Energy Assault Rifle (ar_toggle_on / ar_toggle_off).</summary>
+    EbrAr,
+    /// <summary>Type-2 (iw7_fmg): Energy Assault Rifle &lt;-&gt; Dual Akimbo Machine Pistols (live [E + RMB] split/combine).</summary>
+    AkimboSplit,
+    /// <summary>R-VN (iw7_rvn): 2-Burst Energy Rifle &lt;-&gt; Dual Akimbo Shock-Melee Batons (live [E + RMB] split/combine).</summary>
+    AkimboMelee,
+    /// <summary>Proteus (iw7_longshot): Sniper Mode (hip buckshot + ADS sniper slug) &lt;-&gt; Dedicated Shotgun Mode (*_shotty sequences).</summary>
+    ProteusShotgun,
+}
+
 [Flags]
 internal enum Iw7BoneRules
 {
@@ -26,7 +41,6 @@ internal enum Iw7BoneRules
 /// <summary>
 /// Per-weapon domain profile for Infinite Warfare (IW7 / CoD 13) weapons.
 /// Replaces scattered weapon-name substring heuristics across C# generators and the Garry's Mod Lua runtime.
-/// Null / false fields defer to <see cref="Cod20Stats.Weapon"/> and generic weapon-class rules.
 /// </summary>
 internal sealed record Iw7WeaponProfile(
     string Id,
@@ -40,6 +54,9 @@ internal sealed record Iw7WeaponProfile(
     bool IntegratedGl = false,
     bool FactoryScopeDefault = false,
     bool MarksmanPerk = false,
+    bool AdsCharge = false,
+    bool AkimboAttachment = false,
+    Iw7AltModeKind AltMode = Iw7AltModeKind.None,
     Iw7Launcher Launcher = Iw7Launcher.None,
     (int Velocity, float Drag)? Ballistics = null,
     string? Suppressor = null,
@@ -97,17 +114,17 @@ internal static class Iw7WeaponProfiles
         ["sdfar"]      = new("sdfar",      Energy: true, Foregrip: "att_cod_sdfar_foregrip"),                                       // R3K
         ["ar57"]       = new("ar57",       Ballistics: (715, 0.000048f), Foregrip: "att_cod_ar57_foregrip"),                        // KBAR-32
         ["ake"]        = new("ake",        Energy: true),                                                                           // Volk
-        ["fmg"]        = new("fmg",        Energy: true),                                                                           // Type-2
+        ["fmg"]        = new("fmg",        Energy: true, AltMode: Iw7AltModeKind.AkimboSplit),                                      // Type-2 (live AR <-> Akimbo SMGs)
         ["arclassic"]  = new("arclassic",  IntegratedGl: true),                                                                     // OSA (integrated M203 UGBL)
         ["vr"]         = new("vr",         Energy: true, FactoryScopeDefault: true, FactoryScope: "att_cod_vr_rifle_scope_mp"),     // X-Eon
-        ["gauss"]      = new("gauss",      Ballistics: (1520, 0.000006f)),                                                          // G-Rail
-        ["rvn"]        = new("rvn",        Energy: true, TreatAsSmg: true),                                                         // R-VN (compact 2-burst energy bullpup)
+        ["gauss"]      = new("gauss",      AdsCharge: true, Ballistics: (1520, 0.000006f)),                                         // G-Rail (ADS railgun auto-charge)
+        ["rvn"]        = new("rvn",        Energy: true, TreatAsSmg: true, AltMode: Iw7AltModeKind.AkimboMelee),                    // R-VN (live 2-burst <-> Akimbo Taser)
 
         // Submachine Guns (9)
         ["erad"]       = new("erad",       Energy: true),                                                                           // Erad
         ["fhr"]        = new("fhr",        Ballistics: (715, 0.000048f)),                                                           // FHR-40
         ["crb"]        = new("crb"),                                                                                                // Karma-45
-        ["ripper"]     = new("ripper"),                                                                                             // RPR Evo
+        ["ripper"]     = new("ripper",     AltMode: Iw7AltModeKind.RipperAr),                                                       // RPR Evo (live SMG <-> AR)
         ["ump45c"]     = new("ump45c"),                                                                                             // MacTav-45
         ["ump45"]      = new("ump45"),                                                                                              // HVR
         ["crdb"]       = new("crdb",       Suppressor: "att_cod_crdb_silencer"),                                                    // VPR
@@ -123,17 +140,16 @@ internal static class Iw7WeaponProfiles
 
         // Snipers & Marksman Rifles (8)
         ["kbs"]        = new("kbs",        FactoryScope: "att_cod_kbsniper_scope"),                                                 // KBS Longbow
-        ["m8"]         = new("m8",         Energy: true, FactoryScope: "att_cod_m8garandscope"),                                    // EBR-800
+        ["m8"]         = new("m8",         Energy: true, AltMode: Iw7AltModeKind.EbrAr, FactoryScope: "att_cod_m8garandscope"),     // EBR-800 (live Sniper <-> AR)
         ["cheytacc"]   = new("cheytacc",   FactoryScope: "att_cod_m200_scope"),                                                     // TF-141
         ["cheytac"]    = new("cheytac",    FactoryScope: "att_cod_m200_scope"),                                                     // Widowmaker
-        // Note: DMR-1 (m1) and M1 (m1c) both inherit en-bloc chambering/ballistics and M1 suppressor/scope per legacy iw7_m1 rules;
-        // only DMR-1 (cw_iw7_m1) carries the standalone j_clip bone rule in the viewmodel runtime.
         ["m1"]         = new("m1",         EnBloc: true, Suppressor: "att_cod_suppressor_m1",
                                            FactoryScope: "att_cod_m1_legendary_scope", Bones: Iw7BoneRules.EnBlocClip),             // DMR-1
         ["m1c"]        = new("m1c",        EnBloc: true, MarksmanPerk: true, Suppressor: "att_cod_suppressor_m1",
                                            FactoryScope: "att_cod_m1_legendary_scope"),                                             // M1
         ["ba50cal"]    = new("ba50cal",    FactoryScope: "att_cod_dbl50_scope", Bones: Iw7BoneRules.RechamberIsReload),             // Trek-50
-        ["longshot"]   = new("longshot",   LongshotHybrid: true, FactoryScope: "att_cod_shotgun_sniper_scope"),                     // Proteus
+        ["longshot"]   = new("longshot",   LongshotHybrid: true, AltMode: Iw7AltModeKind.ProteusShotgun,
+                                           FactoryScope: "att_cod_shotgun_sniper_scope"),                                           // Proteus (live Sniper <-> Shotgun)
 
         // Shotguns (6)
         ["devastator"] = new("devastator"),                                                                                         // Reaver
@@ -141,16 +157,16 @@ internal static class Iw7WeaponProfiles
         ["sonic"]      = new("sonic",      Energy: true),                                                                           // Banshee
         ["spasc"]      = new("spasc",      Bones: Iw7BoneRules.ShellOnReloadOnly),                                                  // S-Ravage
         ["spas"]       = new("spas",       Bones: Iw7BoneRules.ShellOnReloadOnly),                                                  // Rack-9
-        ["mod2187"]    = new("mod2187",    TubeFed: true),                                                                          // M.2187
+        ["mod2187"]    = new("mod2187",    TubeFed: true, AkimboAttachment: true),                                                  // M.2187 (Akimbo lever shotguns)
 
         // Pistols (7)
-        ["emc"]        = new("emc",        Energy: true),                                                                           // EMC
-        ["nrg"]        = new("nrg",        Energy: true, Bones: Iw7BoneRules.SwapMagBones),                                         // Oni
-        ["g18c"]       = new("g18c"),                                                                                               // Hornet
-        ["g18"]        = new("g18"),                                                                                                // Kendall 44
-        ["revolver"]   = new("revolver",   Revolver: true),                                                                         // Hailstorm
-        ["udm45"]      = new("udm45",      Ballistics: (455, 0.000078f)),                                                           // UDM
-        ["mag"]        = new("mag",        Revolver: true),                                                                         // Stallion .44
+        ["emc"]        = new("emc",        Energy: true, AkimboAttachment: true),                                                   // EMC
+        ["nrg"]        = new("nrg",        Energy: true, AkimboAttachment: true, Bones: Iw7BoneRules.SwapMagBones),                 // Oni
+        ["g18c"]       = new("g18c",       AkimboAttachment: true),                                                                 // Hornet
+        ["g18"]        = new("g18",        AkimboAttachment: true),                                                                 // Kendall 44
+        ["revolver"]   = new("revolver",   Revolver: true, AkimboAttachment: true),                                                 // Hailstorm
+        ["udm45"]      = new("udm45",      AkimboAttachment: true, Ballistics: (455, 0.000078f)),                                   // UDM
+        ["mag"]        = new("mag",        Revolver: true, AkimboAttachment: true),                                                 // Stallion .44
 
         // Launchers (4)
         ["lockon"]     = new("lockon",     Launcher: Iw7Launcher.Rocket),                                                           // Spartan SA3

@@ -16,7 +16,9 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Qc\ValveBipedBones.qci" LogicalName="ValveBipedBones.qci" />
-    <EmbeddedResource Include="Qc\Lua\cw_cod_iw7_runtime.lua" LogicalName="cw_cod_iw7_runtime.lua" />
+    <EmbeddedResource Include="Qc\Cw25\Lua\cw_cod_runtime.lua" LogicalName="cw_cod_runtime.lua" />
+    <EmbeddedResource Include="Qc\Cw25\Lua\weapon_cw_cod_base.lua" LogicalName="weapon_cw_cod_base.lua" />
+    <EmbeddedResource Include="Qc\Cw25\Lua\swep_shared.lua" LogicalName="cw25_swep_shared.lua" />
   </ItemGroup>
 
   <ItemGroup>

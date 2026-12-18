@@ -9,15 +9,12 @@ do
         att.description = {[1] = {t = "Faster tactical & empty reload (Sleight of Hand).", c = CustomizableWeaponry.textColors.POSITIVE}}
     end
     function att:attachFunc()
+        self._codDexterity = true
         self._codFastReload = true
-        self._reload_Orig = self._reload_Orig or self.Animations.reload
-        self.Animations.reload = "reload_fast"
         self._ReloadTime_Orig = self._ReloadTime_Orig or self.ReloadTime
         self._ReloadHalt_Orig = self._ReloadHalt_Orig or self.ReloadHalt
         self.ReloadTime = 0.933
         self.ReloadHalt = 1.5
-        self._reload_empty_Orig = self._reload_empty_Orig or self.Animations.reload_empty
-        self.Animations.reload_empty = "reload_empty_fast"
         self._ReloadTime_Empty_Orig = self._ReloadTime_Empty_Orig or self.ReloadTime_Empty
         self._ReloadHalt_Empty_Orig = self._ReloadHalt_Empty_Orig or self.ReloadHalt_Empty
         self.ReloadTime_Empty = 1.333
@@ -25,11 +22,10 @@ do
         if self.updateCodAnimations then self:updateCodAnimations() end
     end
     function att:detachFunc()
+        self._codDexterity = false
         self._codFastReload = false
-        self.Animations.reload = self._reload_Orig or self.Animations.reload
         if self._ReloadTime_Orig then self.ReloadTime = self._ReloadTime_Orig end
         if self._ReloadHalt_Orig then self.ReloadHalt = self._ReloadHalt_Orig end
-        self.Animations.reload_empty = self._reload_empty_Orig or self.Animations.reload_empty
         if self._ReloadTime_Empty_Orig then self.ReloadTime_Empty = self._ReloadTime_Empty_Orig end
         if self._ReloadHalt_Empty_Orig then self.ReloadHalt_Empty = self._ReloadHalt_Empty_Orig end
         if self.updateCodAnimations then self:updateCodAnimations() end

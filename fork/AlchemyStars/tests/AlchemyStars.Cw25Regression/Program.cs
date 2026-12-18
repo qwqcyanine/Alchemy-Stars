@@ -39,6 +39,7 @@ internal static class Program
         try
         {
             string? firstAutorunPath = null;
+            string? firstBaseSwepPath = null;
             foreach (var spec in Fixtures.GoldenSpecs)
             {
                 var outDir = Path.Combine(tempRoot, spec.Slug);
@@ -47,19 +48,27 @@ internal static class Program
                 var luaDir = Cw25Lua.Write(outDir, weapon);
 
                 var sharedPath = Path.Combine(luaDir, "weapons", "cw_" + spec.Slug, "shared.lua");
+                var baseSwepPath = Path.Combine(luaDir, "weapons", Cw25Runtime.BaseClassName, "shared.lua");
                 var attsPath = Path.Combine(luaDir, "cw", "shared", "attachments", $"cw_{spec.Slug}_atts.lua");
                 var autorunFiles = Directory.GetFiles(Path.Combine(luaDir, "autorun"), "*.lua").OrderBy(f => f, StringComparer.Ordinal).ToArray();
 
-                Run($"lua syntax: {spec.Slug}", () =>
+                Run($"lua syntax & declarative contract: {spec.Slug}", () =>
                 {
                     Check(File.Exists(sharedPath), $"Missing {sharedPath}");
+                    Check(File.Exists(baseSwepPath), $"Missing {baseSwepPath}");
                     Check(File.Exists(attsPath), $"Missing {attsPath}");
                     Check(autorunFiles.Length == 1, $"Expected 1 autorun file, found {autorunFiles.Length}");
                     ParseLuaFile(sharedPath);
                     ParseLuaFile(attsPath);
+                    var sharedSrc = File.ReadAllText(sharedPath);
+                    Check(sharedSrc.Contains("SWEP.Base = \"weapon_cw_cod_base\"", StringComparison.Ordinal), $"{spec.Slug}: missing weapon_cw_cod_base");
+                    Check(sharedSrc.Contains("SWEP.CodFeatures = {", StringComparison.Ordinal), $"{spec.Slug}: missing SWEP.CodFeatures");
+                    Check(!sharedSrc.Contains("function SWEP:", StringComparison.Ordinal), $"{spec.Slug}: must contain zero inline function SWEP: methods");
+                    Check(!sharedSrc.Contains("timer.Simple", StringComparison.Ordinal), $"{spec.Slug}: must contain zero timer.Simple calls");
                 });
 
                 firstAutorunPath ??= autorunFiles.FirstOrDefault();
+                firstBaseSwepPath ??= baseSwepPath;
 
                 var goldenWeaponDir = Path.Combine(goldenRoot, spec.Slug);
                 var goldenShared = Path.Combine(goldenWeaponDir, "shared.lua");
@@ -100,6 +109,22 @@ internal static class Program
                 else
                 {
                     Run($"golden: autorun ({autorunName})", () => AssertGoldenEqual(goldenAutorun, firstAutorunPath));
+                }
+            }
+
+            if (firstBaseSwepPath is not null)
+            {
+                var goldenBaseDir = Path.Combine(goldenRoot, "_base");
+                var goldenBase = Path.Combine(goldenBaseDir, "weapon_cw_cod_base.lua");
+                Run("lua syntax: weapon_cw_cod_base", () => ParseLuaFile(firstBaseSwepPath));
+                if (updateGolden)
+                {
+                    Directory.CreateDirectory(goldenBaseDir);
+                    File.WriteAllText(goldenBase, NormalizeLf(File.ReadAllText(firstBaseSwepPath)), new UTF8Encoding(false));
+                }
+                else
+                {
+                    Run("golden: weapon_cw_cod_base", () => AssertGoldenEqual(goldenBase, firstBaseSwepPath));
                 }
             }
 

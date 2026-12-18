@@ -1,15 +1,17 @@
+using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
 using AlchemyStars.Engine;
 using MoonSharp.Interpreter;
+using RedFox.Graphics3D;
 
 namespace AlchemyStars.Cw25Regression;
 
 internal static class AdditionalChecks
 {
-    // Bump both whenever Qc/Lua/cw_cod_iw7_runtime.lua is modified!
-    private const int ExpectedRuntimeVersion = 2;
-    private const string ExpectedRuntimeSha256 = "808cb6820bdc1b2a90fc0b06beacd3a46acd912275b98f3bc2f258ff5ecafa04";
+    // Bump both whenever Qc/Cw25/Lua/cw_cod_runtime.lua is modified!
+    private const int ExpectedRuntimeVersion = 3;
+    private const string ExpectedRuntimeSha256 = "19f62d988e607ff730e8bd895e788b8af4042156497d06369655e2563bdab62b";
 
     public static void RunAll(
         Action<string, Action> run,
@@ -31,17 +33,22 @@ internal static class AdditionalChecks
             var raw = Cw25Runtime.RawTemplate.Replace("\r\n", "\n").Replace("\r", "\n");
             var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(raw)));
             check(Cw25Runtime.Version == ExpectedRuntimeVersion && hash == ExpectedRuntimeSha256,
-                $"cw_cod_iw7_runtime.lua changed (sha256={hash}, Version={Cw25Runtime.Version}); " +
+                $"cw_cod_runtime.lua changed (sha256={hash}, Version={Cw25Runtime.Version}); " +
                 $"increment Cw25Runtime.Version and update ExpectedRuntimeVersion/ExpectedRuntimeSha256 in AdditionalChecks.cs.");
         });
 
-        run("runtime pure Lua AST: parses without GLua workarounds", () =>
+        run("runtime pure Lua AST & prediction safety: zero timer.Simple and valid Lua 5.2 AST", () =>
         {
             var script = new Script(CoreModules.None);
             script.LoadString(Cw25Runtime.Source, null, Cw25Runtime.FileName);
+            script.LoadString(Cw25Runtime.BaseSwepShell, null, "weapon_cw_cod_base.lua");
+            check(!Cw25Runtime.Source.Contains("timer.Simple(", StringComparison.Ordinal),
+                "cw_cod_runtime.lua must use CurTime() state machines instead of timer.Simple");
+            check(Cw25Runtime.BaseSwepShell.Contains("SWEP.Base = \"cw_base\"", StringComparison.Ordinal),
+                "weapon_cw_cod_base shell must inherit from cw_base");
         });
 
-        run("runtime cleanup: deletes legacy and older versions while keeping newer", () =>
+        run("runtime cleanup: deletes legacy, pre-v3 iw7 runtime, and older versions while keeping newer", () =>
         {
             var tmpLua = Path.Combine(Path.GetTempPath(), "Cw25RuntimeClean_" + Guid.NewGuid().ToString("N")[..8]);
             var autorun = Path.Combine(tmpLua, "autorun");
@@ -49,23 +56,171 @@ internal static class AdditionalChecks
             try
             {
                 var legacy = Path.Combine(autorun, Cw25Runtime.LegacyFileName);
-                var older = Path.Combine(autorun, "cw_cod_iw7_runtime_v001.lua");
-                var newer = Path.Combine(autorun, "cw_cod_iw7_runtime_v999.lua");
+                var oldIw7 = Path.Combine(autorun, "cw_cod_iw7_runtime_v002.lua");
+                var older = Path.Combine(autorun, "cw_cod_runtime_v001.lua");
+                var newer = Path.Combine(autorun, "cw_cod_runtime_v999.lua");
                 File.WriteAllText(legacy, "-- legacy");
-                File.WriteAllText(older, "-- older");
-                File.WriteAllText(newer, "-- newer");
+                File.WriteAllText(oldIw7, "-- old v2");
+                File.WriteAllText(older, "-- older v1");
+                File.WriteAllText(newer, "-- newer v999");
 
                 Cw25Runtime.WriteTo(tmpLua);
 
                 check(!File.Exists(legacy), "Legacy cw_cod_iw7_common.lua should have been deleted");
-                check(!File.Exists(older), "Older cw_cod_iw7_runtime_v001.lua should have been deleted");
+                check(!File.Exists(oldIw7), "Pre-v3 cw_cod_iw7_runtime_v002.lua should have been deleted");
+                check(!File.Exists(older), "Older cw_cod_runtime_v001.lua should have been deleted");
                 check(File.Exists(Path.Combine(autorun, Cw25Runtime.FileName)), $"Current {Cw25Runtime.FileName} should exist");
-                check(File.Exists(newer), "Newer cw_cod_iw7_runtime_v999.lua must not be deleted");
+                check(File.Exists(Path.Combine(tmpLua, "weapons", Cw25Runtime.BaseClassName, "shared.lua")), "weapon_cw_cod_base/shared.lua should exist");
+                check(File.Exists(newer), "Newer cw_cod_runtime_v999.lua must not be deleted");
             }
             finally
             {
                 try { Directory.Delete(tmpLua, recursive: true); } catch { }
             }
+        });
+
+        run("stats lookup: _mpr and _mpl suffixes resolve cleanly from _mp or bare weapon slug", () =>
+        {
+            var tmpStatsDir = Path.Combine(Path.GetTempPath(), "iw7_mpr_test_" + Guid.NewGuid().ToString("N")[..8]);
+            Directory.CreateDirectory(tmpStatsDir);
+            var tmpStatsFile = Path.Combine(tmpStatsDir, "iw7_weapons.json");
+            try
+            {
+                File.WriteAllText(tmpStatsFile, """
+                    {
+                      "weapons": [
+                        {
+                          "name": "iw7_cheytac_mpr",
+                          "display_name": "Widowmaker",
+                          "weap_class": "sniper",
+                          "fire_type": "burst",
+                          "burst_count": 2,
+                          "clip_size": 12,
+                          "rpm": 400,
+                          "damage": [95, 85],
+                          "range_m": [50]
+                        },
+                        {
+                          "name": "iw7_ump45_mpl",
+                          "display_name": "HVR",
+                          "weap_class": "smg",
+                          "fire_type": "fullauto",
+                          "clip_size": 26,
+                          "rpm": 750,
+                          "damage": [100, 34, 22],
+                          "range_m": [15, 30]
+                        }
+                      ],
+                      "magazines": [],
+                      "attachment_mods": {}
+                    }
+                    """);
+                var mprStats = Cod20Stats.Load(tmpStatsFile)!;
+                var widow = mprStats.Find("iw7_cheytac_mp") ?? mprStats.Find("iw7_cheytac");
+                check(widow is not null && widow.BurstCount == 2 && widow.ClipSize == 12,
+                    "Widowmaker (iw7_cheytac_mpr) must resolve when queried as iw7_cheytac_mp or iw7_cheytac");
+                check(widow!.Prefix == "iw7_cheytac_", $"Expected prefix 'iw7_cheytac_', got '{widow.Prefix}'");
+
+                var hvr = mprStats.Find("iw7_ump45_mp");
+                check(hvr is not null && hvr.ClipSize == 26,
+                    "HVR (iw7_ump45_mpl) must resolve when queried as iw7_ump45_mp");
+                check(hvr!.Prefix == "iw7_ump45_", $"Expected prefix 'iw7_ump45_', got '{hvr.Prefix}'");
+            }
+            finally
+            {
+                try { Directory.Delete(tmpStatsDir, recursive: true); } catch { }
+            }
+        });
+
+        run("special-IK solver: right-hand un-notetracked excursion, loop off-grip, and broken notetrack repairs", () =>
+        {
+            // 1) KBAR-32 (ar57_reload_empty): un-notetracked right hand leaves grip mid-reload and returns at end.
+            var n1 = 60;
+            var exc1 = new float[n1];
+            for (var i = 0; i < n1; i++)
+                exc1[i] = (i >= 12 && i <= 44) ? 14f : 0.3f;
+            var w1 = Cw25IkSolver.BuildHandWeights([], exc1, n1, allowFkAutoRelease: true, minReleaseFrames: 5, minReturnFrames: 9);
+            check(w1[0] > 0.98f && w1[^1] > 0.98f, $"ar57 right hand should hold grip at boundaries (w0={w1[0]}, wEnd={w1[^1]})");
+            check(w1[28] < 0.02f, $"ar57 right hand must auto-release to 0 mid-reload (wMid={w1[28]})");
+
+            // 2) S-Ravage (spas12_reload_loop): starts AND ends off-grip (18+ cm excursion, notes=[]). Must stay 0.0 throughout!
+            var n2 = 18;
+            var exc2 = Enumerable.Repeat(18.7f, n2).ToArray();
+            var w2 = Cw25IkSolver.BuildHandWeights([], exc2, n2, allowFkAutoRelease: true, minReleaseFrames: 5, minReturnFrames: 9);
+            check(w2.All(v => v < 0.01f), $"spas12 reload_loop off-grip hand must stay at 0.0 throughout (max={w2.Max()})");
+
+            // 3a) Kendall 44 (g18_reload right hand): bogus typoed ik_in at frame 47 on a hand that never leaves grip (<0.6 cm).
+            var n3 = 60;
+            var excStationary = Enumerable.Repeat(0.4f, n3).ToArray();
+            var bogusKeys = new List<AnimationKeyFrame<float, float>> { new(47, 0f), new(51, 1f) };
+            var w3a = Cw25IkSolver.BuildHandWeights(bogusKeys, excStationary, n3, allowFkAutoRelease: true, minReleaseFrames: 5, minReturnFrames: 9);
+            check(w3a.Min() > 0.98f, $"Bogus ik_in on stationary hand must be ignored (min={w3a.Min()})");
+
+            // 3b) DMR-1 (m1_reload right hand): only trailing ik_in authored, hand starts on grip (f0..12), leaves f13..45, returns f48..59.
+            var excM1 = new float[n3];
+            for (var i = 0; i < n3; i++)
+                excM1[i] = (i >= 14 && i <= 45) ? 12f : 0.4f;
+            var trailingOnlyKeys = new List<AnimationKeyFrame<float, float>> { new(47, 0f), new(52, 1f) };
+            var w3b = Cw25IkSolver.BuildHandWeights(trailingOnlyKeys, excM1, n3, allowFkAutoRelease: true, minReleaseFrames: 5, minReturnFrames: 9);
+            check(w3b[0] > 0.98f && w3b[5] > 0.9f, $"Missing leading ik_out must keep frame 0 on grip (w0={w3b[0]}, w5={w3b[5]})");
+            check(w3b[28] < 0.02f && w3b[^1] > 0.98f, $"Missing leading ik_out must drop mid-reload and return at end (wMid={w3b[28]}, wEnd={w3b[^1]})");
+
+            // 4) FHR-40 (fhr40_reload_empty): ik_out drops to 0 without trailing ik_in_end, but hand returns to grip at end.
+            var excFhr = new float[n3];
+            for (var i = 0; i < n3; i++)
+                excFhr[i] = (i >= 10 && i <= 42) ? 16f : 0.35f;
+            var openOutKeys = new List<AnimationKeyFrame<float, float>> { new(6, 1f), new(10, 0f) };
+            var w4a = Cw25IkSolver.BuildHandWeights(openOutKeys, excFhr, n3, allowFkAutoRelease: true, minReleaseFrames: 5, minReturnFrames: 11);
+            check(w4a[0] > 0.98f && w4a[25] < 0.02f && w4a[^1] > 0.98f,
+                $"Missing trailing ik_in_end must smoothly return to 1.0 when FK returns to grip (w0={w4a[0]}, w25={w4a[25]}, wEnd={w4a[^1]})");
+
+            // Contrast with shotgun reload_start where hand intentionally stays off-grip at final frame: must end at 0.0!
+            var excStart = new float[20];
+            for (var i = 0; i < 20; i++)
+                excStart[i] = i < 5 ? 0.3f : 18f;
+            var startKeys = new List<AnimationKeyFrame<float, float>> { new(3, 1f), new(7, 0f) };
+            var w4b = Cw25IkSolver.BuildHandWeights(startKeys, excStart, 20, allowFkAutoRelease: true, minReleaseFrames: 5, minReturnFrames: 9);
+            check(w4b[0] > 0.98f && w4b[^1] < 0.02f, $"Shotgun reload_start must remain released at final frame (w0={w4b[0]}, wEnd={w4b[^1]})");
+        });
+
+        run("akimbo filter & dual-mode / charge planning: authentic IW7 transformations and identical-pair akimbo", () =>
+        {
+            check(QcProjectGenerator.IsSingleHandAkimboClip("idle_l") && QcProjectGenerator.IsSingleHandAkimboClip("fire_rhand")
+                && QcProjectGenerator.IsSingleHandAkimboClip("akimbo_switch_l") && QcProjectGenerator.IsSingleHandAkimboClip("reload_fast_akimbo_r"),
+                "Single-hand akimbo clips must be filtered from main VM");
+            check(!QcProjectGenerator.IsSingleHandAkimboClip("fire_ar") && !QcProjectGenerator.IsSingleHandAkimboClip("reload_shotty")
+                && !QcProjectGenerator.IsSingleHandAkimboClip("switch_to_akimbo"),
+                "Main VM alt-mode clips must not be misclassified as single-hand akimbo clips");
+
+            // RPR Evo (RipperAr) + G-Rail (AdsCharge) + M.2187 (AkimboAttachment) + Type-2 (AkimboSplit live mode)
+            var baseSeqs = new Dictionary<string, (int Frames, int? MagFrame, string Body)>(StringComparer.Ordinal)
+            {
+                ["idle"] = (60, null, ""),
+                ["fire"] = (10, null, ""),
+                ["reload"] = (60, 38, ""),
+                ["draw"] = (20, null, ""),
+                ["holster"] = (18, null, ""),
+                ["mode_to_alt"] = (20, null, ""),
+                ["mode_from_alt"] = (20, null, ""),
+                ["idle_ar"] = (60, null, ""),
+                ["fire_ar"] = (12, null, ""),
+            };
+            var ripperPlan = Cw25Planner.Plan(new Cw25Weapon("iw7_ripper", "models/v.mdl", "models/w.mdl", true, [], baseSeqs,
+                AltSight: (new Vector3(-2.1f, -3f, 0.9f), Vector3.Zero)), null);
+            check(ripperPlan.AltMode is { Kind: "ripper_ar" } && ripperPlan.AltMode.AltSight is not null, "RPR Evo must plan ripper_ar AltMode");
+
+            var gaussPlan = Cw25Planner.Plan(new Cw25Weapon("iw7_gauss", "models/v.mdl", "models/w.mdl", true, [], baseSeqs), null);
+            check(gaussPlan.AdsCharge is { MaxDamageMult: > 2.0f }, "G-Rail must plan AdsCharge");
+
+            var akSpec = new Cw25AkimboSpec("models/v_ak.mdl", "shoot", "ak.qc", 1.8f, 2.3f, 0.6f,
+                IsIdenticalPair: true, HasSwitchAnim: true, SwitchDuration: 0.65f,
+                Sequences: new Dictionary<string, (int, int?, string)> { ["akimbo_idle"] = (60, null, ""), ["akimbo_rechamber_l"] = (22, null, ""), ["akimbo_rechamber_r"] = (22, null, "") });
+            var m2187Plan = Cw25Planner.Plan(new Cw25Weapon("iw7_mod2187", "models/v.mdl", "models/w.mdl", true, [], baseSeqs, Akimbo: akSpec), null);
+            check(m2187Plan.EmitAkimboSlotAttachment, "M.2187 must emit C-menu Akimbo attachment");
+
+            var type2Plan = Cw25Planner.Plan(new Cw25Weapon("iw7_fmg", "models/v.mdl", "models/w.mdl", true, [], baseSeqs, Akimbo: akSpec), null);
+            check(type2Plan.AltMode is { Kind: "akimbo_split" } && !type2Plan.EmitAkimboSlotAttachment,
+                "Type-2 must use live [E + RMB] akimbo_split AltMode instead of redundant C-menu Conversion attachment");
         });
 
         run("profile table: all 48 canonical IW7 weapons resolve", () =>

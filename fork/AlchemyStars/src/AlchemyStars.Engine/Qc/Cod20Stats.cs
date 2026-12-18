@@ -23,8 +23,10 @@ public sealed partial class Cod20Stats
         string WeapClass = "", float HipSpreadMin = 0f, string[]? AllowedViewModels = null, float AdsZoomFov = 0f,
         int PenetrateType = -1, string[]? Attachments = null, int MaxAmmo = 0)
     {
-        /// <summary>Attachment keys of this weapon: jup_jp03_sm_pmike_mp -> jup_jp03_sm_pmike_.</summary>
-        public string Prefix => Name.EndsWith("_mp", StringComparison.Ordinal) ? Name[..^2] : Name + "_";
+        /// <summary>Attachment keys of this weapon: jup_jp03_sm_pmike_mp -> jup_jp03_sm_pmike_, iw7_cheytac_mpr -> iw7_cheytac_.</summary>
+        public string Prefix => Name.EndsWith("_mp", StringComparison.OrdinalIgnoreCase) ? Name[..^2]
+            : (Name.EndsWith("_mpr", StringComparison.OrdinalIgnoreCase) || Name.EndsWith("_mpl", StringComparison.OrdinalIgnoreCase)) ? Name[..^3]
+            : Name + "_";
     }
 
     // MW Base reference gun: official mg_mike4 (Cone.Hip 0.45, Recoil.Shake 1.1, Vertical {0.5, 0.75}) against
@@ -154,7 +156,7 @@ public sealed partial class Cod20Stats
     /// <summary>Stable blueprint asset key; unlike display names, it distinguishes identically named blueprints.</summary>
     public string? BlueprintKey(string model) => blueprintKeys.GetValueOrDefault(model);
 
-    /// <summary>The MP weapon of a CoD token (sm_pmike -> jup_jp03_sm_pmike_mp, iw7_nv4 -> iw7_m4_mp).</summary>
+    /// <summary>The MP weapon of a CoD token (sm_pmike -> jup_jp03_sm_pmike_mp, iw7_nv4 -> iw7_m4_mp, iw7_cheytac -> iw7_cheytac_mpr).</summary>
     public Weapon? Find(string token)
     {
         if (string.IsNullOrWhiteSpace(token)) return null;
@@ -165,14 +167,25 @@ public sealed partial class Cod20Stats
             .FirstOrDefault();
         if (byEnd is not null) return byEnd;
         if (weapons.TryGetValue(token, out var exact)) return exact;
-        if (weapons.TryGetValue(token + "_mp", out var exactMp)) return exactMp;
-        var bare = StripGamePrefix(token);
+        foreach (var suffix in new[] { "_mp", "_mpr", "_mpl" })
+            if (weapons.TryGetValue(token + suffix, out var exactSuffix)) return exactSuffix;
+        var bare = StripModeSuffix(StripGamePrefix(token));
+        foreach (var suffix in new[] { "_mp", "_mpr", "_mpl" })
+            if (weapons.TryGetValue($"iw7_{bare}{suffix}", out var iw7Exact)) return iw7Exact;
         return weapons.Values
             .Where(w => w.DisplayName.Equals(token, StringComparison.OrdinalIgnoreCase)
                 || w.DisplayName.Equals(bare, StringComparison.OrdinalIgnoreCase)
                 || w.Name.Equals($"iw7_{bare}_mp", StringComparison.OrdinalIgnoreCase))
             .OrderBy(w => w.Name.Length)
             .FirstOrDefault();
+    }
+
+    private static string StripModeSuffix(string token)
+    {
+        foreach (var suffix in new[] { "_mp", "_mpr", "_mpl", "_sp", "_cp" })
+            if (token.Length > suffix.Length && token.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                return token[..^suffix.Length];
+        return token;
     }
 
     private static string StripGamePrefix(string token)

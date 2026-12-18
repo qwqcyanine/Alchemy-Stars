@@ -2,7 +2,7 @@ namespace AlchemyStars.Engine;
 
 /// <summary>
 /// Consolidated weapon classification and gameplay traits for CW 2.5 generation.
-/// Combines <see cref="Cod20Stats.Weapon"/>, <see cref="Iw7WeaponProfile"/>, and non-IW7 generic naming tokens
+/// Combines <see cref="Cod20Stats.Weapon"/>, <see cref="Iw7WeaponProfile"/>, and generic legacy CoD naming tokens
 /// (<c>_sh_</c>, <c>_pi_</c>, <c>_sn_</c>, <c>_sm_</c>, <c>_la_</c>) into one single source of truth.
 /// </summary>
 internal sealed record Cw25Traits(
@@ -25,6 +25,9 @@ internal sealed record Cw25Traits(
     bool IsLongshotHybrid,
     bool WantsFactoryScope,
     bool MarksmanPerk,
+    bool AdsCharge,
+    bool AkimboAttachment,
+    Iw7AltModeKind AltMode,
     Iw7BoneRules BoneRules,
     Iw7WeaponProfile? Profile)
 {
@@ -73,6 +76,10 @@ internal sealed record Cw25Traits(
         var isTubeFed = profile?.TubeFed == true;
         var wantsFactoryScope = isSniper || profile?.FactoryScopeDefault == true;
         var marksmanPerk = weapClass == "sniper" || profile?.MarksmanPerk == true;
+        var adsCharge = profile?.AdsCharge == true;
+        var akimboAttachment = profile?.AkimboAttachment == true
+            || (profile is null && stats?.Attachments?.Any(a => a.Contains("akimbo", StringComparison.OrdinalIgnoreCase)) == true);
+        var altMode = profile?.AltMode ?? Iw7AltModeKind.None;
         var boneRules = profile?.Bones ?? Iw7BoneRules.None;
 
         return new Cw25Traits(
@@ -95,13 +102,13 @@ internal sealed record Cw25Traits(
             IsLongshotHybrid: isLongshotHybrid,
             WantsFactoryScope: wantsFactoryScope,
             MarksmanPerk: marksmanPerk,
+            AdsCharge: adsCharge,
+            AkimboAttachment: akimboAttachment,
+            AltMode: altMode,
             BoneRules: boneRules,
             Profile: profile);
     }
 
-    /// <summary>
-    /// Single unified energy-weapon predicate across CW 2.5 Lua emission and attachment-pack filtering.
-    /// </summary>
     public static bool IsEnergyWeapon(Cod20Stats.Weapon? cod, Iw7WeaponProfile? profile) =>
         profile?.Energy ?? (cod is not null && (
             cod.PenetrateType == 5
@@ -143,7 +150,6 @@ internal sealed record Cw25Traits(
         return (915, 0.000034f);
     }
 
-    /// <summary>Fallback naming tokens (<c>_sh_</c>, <c>_pi_</c>, <c>_sn_</c>, <c>_sm_</c>, <c>_la_</c>) used only when neither a weapon profile nor stats weapClass exists.</summary>
     public static bool HasGenericToken(Iw7WeaponProfile? profile, string weapClass, string weaponName, params string[] tokens)
     {
         if (profile is not null || weapClass.Length > 0) return false;

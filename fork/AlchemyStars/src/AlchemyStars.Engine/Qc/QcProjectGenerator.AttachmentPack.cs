@@ -323,6 +323,7 @@ public static partial class QcProjectGenerator
                 Directory.CreateDirectory(Path.GetDirectoryName(blankMaskVtf)!);
                 CodMaterialConverter.WriteTransparentVtf(blankMaskVtf);
                 File.WriteAllText(Path.ChangeExtension(blankMaskVtf, ".vmt"), Cw25BlankShadowMaskVmt);
+                Cw25Runtime.WriteTo(Path.Combine(output, "lua"));
             }
             if (!modelsOnly)
             {

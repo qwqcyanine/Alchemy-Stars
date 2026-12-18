@@ -223,15 +223,12 @@ public static partial class QcProjectGenerator
             // ARC9-COD2019 drives aim_blend (0 hip, 1 ADS); MW Base drives aim_offset. CW 2.5 uses procedural sights.
             var aimParam = isArc9 ? "aim_blend" : "aim_offset";
             var (viewMeshes, worldMeshes, worldPlan) = WriteMeshes(output, staging, hands, weapon, receiver, groups, separate, request.IncludeHands, mwOnly);
+            if (isCw25)
+                return GenerateCw25(request, output, staging, hands, weapon, weaponStem, receiver, groups, emptyDefaults, plan, viewMeshes, worldMeshes, worldPlan, bones, notes);
 
             // Animations
             var clips = Clips(request.AnimationDirectory);
             var idle = clips.GetValueOrDefault("idle") ?? throw new InvalidDataException("动画目录缺少 idle / Animation folder has no idle clip.");
-            var cwGripPose = isCw25 ? (Find(clips, "pose_l_gripvert") ?? Find(clips, "pose_grip") ?? Find(clips, "grip_pose")) : null;
-            var cwGripTargetBone = isCw25 && cwGripPose is not null && bones.Contains("tag_ik_loc_le_foregrip") ? "tag_ik_loc_le_foregrip" : "";
-            var cwGripTargetLayer = isCw25 && cwGripPose is not null && cwGripTargetBone.Length == 0
-                ? GripTarget(plan, idle, cwGripPose, staging) : null;
-            var hasCwBakedGripSeqs = isCw25 && cwGripPose is not null;
             var lengths = new Dictionary<string, int> { ["idle"] = Bake(plan, idle, Path.Combine(output, "anims", "idle.smd")) };
             // IronSights only trims the CoD ADS hold pose (aim_offset) onto screen centre.
             var checkpoints = new Dictionary<string, int?>();
@@ -242,10 +239,6 @@ public static partial class QcProjectGenerator
             var transitionIncludes = new StringBuilder();
             var sequences = new List<string>();
             var sequenceSources = new Dictionary<string, string>();
-            static bool NeedsCwGripVariant(string seqName) =>
-                seqName is "idle" or "fire" or "fire_last" or "draw" or "draw_first" or "draw_quick" or "holster" or "holster_quick" or "melee"
-                || seqName.StartsWith("reload", StringComparison.Ordinal)
-                || seqName.StartsWith("rechamber", StringComparison.Ordinal);
             foreach (var group in clips.Where(clip => SequenceName(clip.Key) is not null)
                 .GroupBy(clip => clip.Key.StartsWith("ads_", StringComparison.Ordinal) ? clip.Key : string.Join('_', clip.Key.Split('_').Where(token => token != "ads")))
                 .OrderBy(group => group.Key, StringComparer.Ordinal))
@@ -257,20 +250,10 @@ public static partial class QcProjectGenerator
                 if (sequences.Contains(name)) continue;
                 if (hip.Key.StartsWith("pullout", StringComparison.Ordinal) && clips.ContainsKey("raise" + hip.Key[7..])) continue;
                 if (hip.Key.StartsWith("putaway", StringComparison.Ordinal) && clips.ContainsKey("drop" + hip.Key[7..])) continue;
-                var isNativeGripClip = hasCwBakedGripSeqs && name.EndsWith("_grip", StringComparison.Ordinal);
                 if (hip.Key != "idle")
-                {
-                    var hipSrc = isCw25 ? SmoothLeftHandReturnCast(hip.Value, staging, isNativeGripClip) : hip.Value;
-                    lengths[name] = isNativeGripClip
-                        ? Bake(plan, hipSrc, Path.Combine(output, "anims", hip.Key + ".smd"),
-                            layers: cwGripTargetLayer is { } gtl0 ? [gtl0] : null,
-                            basePose: idle, leftHandPose: cwGripPose!, leftIkTarget: cwGripTargetBone,
-                            smoothIkTransitions: true)
-                        : Bake(plan, hipSrc, Path.Combine(output, "anims", hip.Key + ".smd"), basePose: idle,
-                            smoothIkTransitions: isCw25);
-                }
+                    lengths[name] = Bake(plan, hip.Value, Path.Combine(output, "anims", hip.Key + ".smd"), basePose: idle);
                 if (LastCheckpoint(hip.Value) is { } checkpoint) checkpoints[name] = checkpoint;
-                if ((useMw || isCw25) && name.StartsWith("reload", StringComparison.Ordinal) && MagSeatFrame(hip.Value) is { } seat) magSeats[name] = seat;
+                if (useMw && name.StartsWith("reload", StringComparison.Ordinal) && MagSeatFrame(hip.Value) is { } seat) magSeats[name] = seat;
                 if (MagSwapFrame(hip.Value) is { } swap) magSwaps[name] = swap;
                 if (ads.Value is not null) Bake(plan, ads.Value, Path.Combine(output, "anims", ads.Key + ".smd"), basePose: idle);
                 var eventLines = Events(hip.Value, name).ToArray();
@@ -288,45 +271,17 @@ public static partial class QcProjectGenerator
                 }
                 foreach (var line in eventLines) body.AppendLine("\t" + line);
                 // ads_in/ads_out carry the ADS move themselves; aim_offset on top would apply it twice (akilo47 layers_noaim).
-                if (!isCw25)
-                {
-                    body.AppendLine(useMw && !adsInHeld && name is "ads_in" or "ads_out" ? "\t$include \"macros/layers_noaim.qc\"" : "\t$include \"macros/layers.qc\"");
-                    // Full-length touch rules even where CoD frees the hand (ik_out/ik_in): Source stores the wrist relative to
-                    // tag_ik_loc_le per source frame, so the hand keeps the clip's pose on the gun under walk/sprint layers, whose
-                    // idle-baked arm deltas would otherwise pull it off the mag (official mcharlie reload_fast: range 0 0 50 50).
-                    body.AppendLine("\t$include \"macros/ik.qc\"");
-                }
+                body.AppendLine(useMw && !adsInHeld && name is "ads_in" or "ads_out" ? "\t$include \"macros/layers_noaim.qc\"" : "\t$include \"macros/layers.qc\"");
+                // Full-length touch rules even where CoD frees the hand (ik_out/ik_in): Source stores the wrist relative to
+                // tag_ik_loc_le per source frame, so the hand keeps the clip's pose on the gun under walk/sprint layers, whose
+                // idle-baked arm deltas would otherwise pull it off the mag (official mcharlie reload_fast: range 0 0 50 50).
+                body.AppendLine("\t$include \"macros/ik.qc\"");
                 body.AppendLine($"\tfps {Number(Fps)}");
                 body.AppendLine(name == "idle" ? "\tloop" : "\tsnap");
                 var sequenceFile = separate && (name is "ads_in" or "ads_out") ? adsSequences : basic;
                 sequenceFile.AppendLine($"$sequence \"{name}\" {{").Append(body).AppendLine("}").AppendLine();
                 sequences.Add(name);
                 sequenceSources[name] = body.ToString();
-
-                // CW 2.5 Alchemist foregrip bake: bake per-sequence *_grip SMDs with notetrack-driven left-hand IK + finger pose
-                // (ik_out/ik_in & fingers_out/fingers_in release the grip cleanly during reloads without Source delta-layer distortion).
-                if (hasCwBakedGripSeqs && NeedsCwGripVariant(name) && !clips.ContainsKey(hip.Key + "_grip"))
-                {
-                    var gripSeqName = name + "_grip";
-                    var gripSmdName = hip.Key + "_grip.smd";
-                    var gripSrc = hip.Key == "idle" ? hip.Value : SmoothLeftHandReturnCast(hip.Value, staging, isForegrip: true);
-                    lengths[gripSeqName] = Bake(plan, gripSrc, Path.Combine(output, "anims", gripSmdName),
-                        layers: cwGripTargetLayer is { } gtl ? [gtl] : null,
-                        basePose: hip.Key == "idle" ? null : idle,
-                        leftHandPose: cwGripPose!,
-                        leftIkTarget: cwGripTargetBone,
-                        smoothIkTransitions: true);
-                    if (magSeats.TryGetValue(name, out var gSeat)) magSeats[gripSeqName] = gSeat;
-                    if (checkpoints.TryGetValue(name, out var gCp)) checkpoints[gripSeqName] = gCp;
-                    var gripBody = new StringBuilder();
-                    gripBody.AppendLine($"\t\"anims/{gripSmdName}\"");
-                    foreach (var line in eventLines) gripBody.AppendLine("\t" + line);
-                    gripBody.AppendLine($"\tfps {Number(Fps)}");
-                    gripBody.AppendLine(name == "idle" ? "\tloop" : "\tsnap");
-                    basic.AppendLine($"$sequence \"{gripSeqName}\" {{").Append(gripBody).AppendLine("}").AppendLine();
-                    sequences.Add(gripSeqName);
-                    sequenceSources[gripSeqName] = gripBody.ToString();
-                }
             }
 
             // Pose-parameter layers (MW Base)
@@ -337,8 +292,6 @@ public static partial class QcProjectGenerator
             var missing = new List<string>();
             foreach (var (layer, source, loop) in LayerSources)
             {
-                // CW 2.5 uses procedural locomotion & sights; only foregrip IK pose layers are baked.
-                if (isCw25 && !layer.StartsWith("grip_", StringComparison.Ordinal)) continue;
                 // ARC9-only layer: MW Base's super sprint transitions carry the pose, and its output must stay unchanged.
                 if (useMw && layer == "super_sprint_offset") continue;
                 // Weapon clips first; shared locomotion (another gun's rig) only fills gaps. IW7 names vertical grip pose "pose_grip" or "grip_pose".
@@ -420,7 +373,7 @@ public static partial class QcProjectGenerator
                     text.AppendLine($"$animation a_{layer} \"anims/{layer}.smd\" subtract a_idle_ref 0");
                 }
                 text.AppendLine().Append(Heading("Delta"));
-                if (useMw || (isCw25 && layer.StartsWith("grip_", StringComparison.Ordinal))) LayerSequence(text, layer, layer, layer, upper, poses?.Count);
+                if (useMw) LayerSequence(text, layer, layer, layer, upper, poses?.Count);
                 if (useArc9 && Arc9Params.TryGetValue(layer, out var arc9Param)) LayerSequence(text, layer, "a9_" + layer, arc9Param);
                 File.WriteAllText(Path.Combine(output, "additives", layer + ".qc"), text.ToString());
                 layers.Add(layer);
@@ -431,8 +384,8 @@ public static partial class QcProjectGenerator
             if (Directory.Exists(request.GripDirectory))
             {
                 // Source caps a model at 24 pose parameters; bullets_offset and the ARC9 ones come on top of the layers.
-                // ARC9-only / CW 2.5: only grip pose parameters (plus aim_blend in ARC9) are declared.
-                var room = 24 - 1 - (useMw ? layers.Count : isCw25 ? layers.Count(l => l.StartsWith("grip_", StringComparison.Ordinal)) : 1)
+                // ARC9-only: only grip pose parameters (plus aim_blend in ARC9) are declared.
+                var room = 24 - 1 - (useMw ? layers.Count : 1)
                     - (useArc9 ? Arc9Params.Values.Distinct().Count() : 0);
                 var foregrips = new Dictionary<(string Pose, string Mount), (Vector3 P, Quaternion Q)>();
                 foreach (var grip in CodGrips(request.GripDirectory))
@@ -455,7 +408,7 @@ public static partial class QcProjectGenerator
             // sprint_loop and super_sprint_loop are both driven by MW Base's sprint delta: never stack them.
             var commonLayers = layers.Where(layer => !layer.StartsWith("super_sprint", StringComparison.Ordinal)).ToArray();
             string? hold = null;
-            if (!isCw25) foreach (var (sequence, source) in Transitions)
+            foreach (var (sequence, source) in Transitions)
             {
                 var own = Find(clips, source);
                 var file = own ?? Find(locomotion, source);
@@ -535,12 +488,9 @@ public static partial class QcProjectGenerator
             if (separate)
                 File.WriteAllText(Path.Combine(output, "animations_ads.qc"), Heading("ADS sequences") + adsSequences);
             var arc9Layers = useArc9 ? layers.Where(Arc9Params.ContainsKey).Select(layer => "a9_" + layer).ToArray() : [];
-            // MW Base already stacks the grip layers through commonLayers; ARC9 sets them via pose parameters;
-            // CW 2.5 uses Alchemist-baked *_grip sequences when available so Source addlayer+ikrule never distort the arm.
-            string[] gripLayers = isCw25
-                ? [.. layers.Where(l => l.StartsWith("grip_", StringComparison.Ordinal)).Distinct()]
-                : useArc9 && !useMw ? [.. codGripPoses.Values.Distinct()] : [];
-            arc9Layers = [.. arc9Layers, .. (hasCwBakedGripSeqs ? [] : gripLayers)];
+            // MW Base already stacks the grip layers through commonLayers; ARC9 sets them via pose parameters.
+            string[] gripLayers = useArc9 && !useMw ? [.. codGripPoses.Values.Distinct()] : [];
+            arc9Layers = [.. arc9Layers, .. gripLayers];
             string AddLayers(IEnumerable<string> names) => string.Concat(names.Select(layer => $"addlayer \"{layer}\"\n"));
             File.WriteAllText(Path.Combine(output, "macros", "layers.qc"), AddLayers((useMw ? commonLayers : []).Concat(arc9Layers)));
             File.WriteAllText(Path.Combine(output, "macros", "layers_super.qc"), AddLayers((useMw
@@ -603,10 +553,8 @@ public static partial class QcProjectGenerator
                     materials, envStyle, request.MaterialMaxSize, surfaceGgx: request.SurfaceGgx)
                 : null;
             // One sound script per weapon, in the folder its base auto-loads: MW Base mw_loader IncludeDir("weapons/mg_base/modules/sounds")
-            // (official mw_sounds_ar_akilo47.lua); ARC9 packs keep theirs in lua/arc9/shared; CW 2.5 uses lua/weapons/cw_<id>/sh_sounds.lua.
-            var cwId = MwBaseLua.Identifier(weaponName);
+            // (official mw_sounds_ar_akilo47.lua); ARC9 packs keep theirs in lua/arc9/shared.
             var soundScript = string.IsNullOrWhiteSpace(request.SoundDirectory) ? null
-                : isCw25 ? Path.Combine(output, "lua", "weapons", "cw_" + cwId, "sh_sounds.lua")
                 : Path.Combine(output, "lua", mwOnly ? Path.Combine("weapons", "mg_base", "modules", "sounds") : Path.Combine("arc9", "shared"),
                     (mwOnly ? "mw_sounds_" : "sh_arc9_") + weaponName + ".lua");
             if (soundScript is not null)
@@ -616,12 +564,12 @@ public static partial class QcProjectGenerator
             }
             // Fire: CoD layers shot + mech + lfe per shot; pre-mixed into one wav per variant for Source.
             var fire = soundScript is null || CodFireSound.Token(weapon.FilePath) is not { } codToken ? null
-                : CodFireSound.Build(request.SoundDirectory!.Trim(), output, weaponName, codToken, soundScript, tail: useArc9, cw25: isCw25);
+                : CodFireSound.Build(request.SoundDirectory!.Trim(), output, weaponName, codToken, soundScript, tail: useArc9);
             if (fire is not null) notes.AddRange(fire.Log.Select(line => "fire sound: " + line));
             // Foley: aliases the 5004 events fire -> exported files copied to sound/ and registered by sound.Add.
             var sounds = soundScript is null ? null
-                : CodSoundResolver.Resolve(CodSoundResolver.Aliases(sequenceSources.Values), request.SoundDirectory!.Trim(), output, weaponName, soundScript, cw25: isCw25);
-            var melee = isCw25 || soundScript is null || CodFireSound.Token(weapon.FilePath) is not { } meleeToken ? null
+                : CodSoundResolver.Resolve(CodSoundResolver.Aliases(sequenceSources.Values), request.SoundDirectory!.Trim(), output, weaponName, soundScript);
+            var melee = soundScript is null || CodFireSound.Token(weapon.FilePath) is not { } meleeToken ? null
                 : CodSoundResolver.Melee(request.SoundDirectory!.Trim(), output, meleeToken, arc9: !mwOnly);
             if (mwOnly)
             {
@@ -649,8 +597,8 @@ public static partial class QcProjectGenerator
                     if (strapJiggle.Length > 0)
                         File.AppendAllText(Path.Combine(output, "bones.qci"), "\n// Sling strap physics\n" + strapJiggle);
                 }
-                // ARC9 and CW 2.5 attach pack parts onto the world model too.
-                if (useArc9 || isCw25)
+                // ARC9 attaches pack parts onto the world model too.
+                if (useArc9)
                 {
                     var worldNames = worldPlan.Skeleton.Bones.Select(bone => bone.Name!).ToHashSet(StringComparer.OrdinalIgnoreCase);
                     File.AppendAllText(Path.Combine(output, "bones_worldmodel.qci"), "\n// Bonemerge targets\n" + Bonemerges(keep.Where(worldNames.Contains)));
@@ -662,24 +610,15 @@ public static partial class QcProjectGenerator
                     }
                 }
             }
-            string? cwWorldIdle = null;
-            if (isCw25)
-            {
-                var wIdlePath = Path.Combine(output, "anims", "w_idle.smd");
-                WriteWorldIdleSmd(Path.Combine(output, "anims", "idle.smd"), worldPlan.Skeleton, wIdlePath);
-                cwWorldIdle = "anims/w_idle.smd";
-            }
             var viewQc = Path.Combine(output, "weapon_viewmodel.qc");
             var worldQc = Path.Combine(output, "weapon_worldmodel.qc");
             if (separate) WriteOfficialEntries(output, modelDirectory, weaponName, materials, receiver, layers, transitionIncludes.ToString());
             else
             {
                 var arc9Params = arc9Layers.Except(gripLayers).Select(layer => Arc9Params[layer[3..]]).Concat(gripLayers);
-                var poseParams = isCw25 ? gripLayers
-                    : (useMw ? layers : []).Concat(arc9Params).Append(aimParam).Distinct();
-                IReadOnlyList<string> activeLayers = isCw25 ? gripLayers : layers;
+                var poseParams = (useMw ? layers : []).Concat(arc9Params).Append(aimParam).Distinct();
                 WriteCombinedEntries(viewQc, worldQc, request.Target, modelDirectory, weaponName, common, receiver,
-                    poseParams, activeLayers, useArc9, viewOrigin, cwWorldIdle);
+                    poseParams, layers, useArc9, viewOrigin, null);
             }
             if (mwOnly && request.MwLayout == QcMwLayout.SingleFile)
             {
@@ -739,87 +678,6 @@ public static partial class QcProjectGenerator
                         WeaponIcon(request.IconDirectory, weaponName, codName, Path.Combine(output, "materials"), notes, arc9: true), muzzleOffsets, codGripPoses, BarrelTags(plan.Skeleton),
                         request.Category.Trim(), codStats is null ? null : stats!.Description(codStats), PartStrings("_desc"), Trivia(request.Trivia, stats, codStats), melee));
                 return new(viewQc, worldQc, sequences, layers, missing, LuaDirectory: arc9Lua, MaterialLog: materialLog, Sounds: sounds, Notes: notes);
-            }
-            if (isCw25)
-            {
-                var cwSequences = sequences.ToDictionary(name => name,
-                    name => (lengths.GetValueOrDefault(name, 1), magSeats.TryGetValue(name, out var seat) ? seat : checkpoints.GetValueOrDefault(name), sequenceSources[name]));
-                var idleSmd = Path.Combine(output, "anims", "idle.smd");
-                var adsUp = Path.Combine(output, "anims", "ads_up.smd");
-                var sight = File.Exists(adsUp) ? SolveCwSight(idleSmd, adsUp) : null;
-                var cwPack = Cw25AttachmentPackParts(output);
-                if (allowedPackClasses is not null)
-                    cwPack = cwPack.Where(p => allowedPackClasses.Contains(p.Class)).ToList();
-                cwPack = NormalizeCw25MuzzleSelection(cwPack, codStats, weaponName);
-                if (cwPack.Count > 0) notes.Add($"CoD attachment pack (CW 2.5): {cwPack.Count} parts");
-                if (gripLayers.Contains("grip_vert_offset") || cwSequences.ContainsKey("idle_grip"))
-                {
-                    foreach (var gp in cwPack.Where(p => p.Category == "grips"))
-                        codGripPoses.TryAdd(gp.Class, "grip_vert_offset");
-                }
-                var animsDir = Path.Combine(output, "anims");
-                var opticSights = SolveCwOpticSights(animsDir, idleSmd, adsUp, cwPack);
-                var backupSights = SolveCwBackupSights(animsDir, idleSmd, cwPack);
-                var wmCenter = SmdBoundsCenter(Path.Combine(output, "meshes", $"w_{receiver}.smd"));
-                var wmOffset = SolveCwWorldModel(idleSmd, worldPlan.Skeleton);
-                var muzzleOffsets = CollectMuzzleOffsets(groups);
-                var sightBgIndex = BodygroupIndex(viewMeshes, "tag_sight");
-                var strapBgIndex = BodygroupIndex(viewMeshes, "strap");
-                var handguardBgIndex = BodygroupIndex(viewMeshes, "handguard");
-                var railLaserBgIndex = BodygroupIndex(viewMeshes, "rail_laser");
-                var hasLaserTop = viewMeshes.Contains("_laser_top.smd", StringComparison.Ordinal);
-                var hasLaserSide = viewMeshes.Contains("_laser_side.smd", StringComparison.Ordinal);
-                var (selectIcon, slotIcons) = Cw25Icons(request.IconDirectory, weaponName, codName, codStats?.Name,
-                    Path.Combine(output, "materials"), materials, notes);
-                var vfxSearch = !string.IsNullOrWhiteSpace(request.IconDirectory) ? request.IconDirectory : Path.GetDirectoryName(weapon.FilePath);
-                var particlePcf = CodParticleGenerator.GenerateCw25MuzzleParticles(output, vfxSearch, notes);
-                // Built-in holo/reflex iron sights (sight glass on the gun itself, or tag_reticle_invis / tag_glass_hip on non-snipers).
-                var isSniperClass = string.Equals(codStats?.WeapClass, "sniper", StringComparison.OrdinalIgnoreCase);
-                var ironReticle = (Directory.Exists(Path.Combine(output, "materials"))
-                    && Directory.EnumerateFiles(Path.Combine(output, "materials"), "*.vmt", SearchOption.AllDirectories)
-                        .Select(Path.GetFileNameWithoutExtension)
-                        .Any(name => name is not null && ((BuiltInHoloGlass().IsMatch(name) && !name.Contains("scope", StringComparison.OrdinalIgnoreCase)) || (!isSniperClass && name.Contains("scope_glass", StringComparison.OrdinalIgnoreCase)))))
-                    || (!isSniperClass && bones.Contains("tag_reticle_invis"));
-                if (ironReticle) notes.Add("CW 2.5: built-in holo iron sight, drawing the IW7 reflex dot");
-                var integratedM203 = (codStats?.Attachments?.Contains("glarclassic", StringComparer.OrdinalIgnoreCase) == true
-                    || Iw7WeaponProfiles.Resolve(codStats?.Name, weaponName)?.IntegratedGl == true)
-                    && cwSequences.ContainsKey("gl_fire") && cwSequences.ContainsKey("gl_reload");
-                (Vector3 Pos, Vector3 Ang)? m203Sight = null;
-                if (integratedM203)
-                {
-                    var glIdleSmd = Path.Combine(animsDir, "gl_idle.smd");
-                    var glAdsUpSmd = Path.Combine(animsDir, "gl_ads_up.smd");
-                    if (File.Exists(glIdleSmd) && File.Exists(glAdsUpSmd))
-                        m203Sight = SolveCwSight(glIdleSmd, glAdsUpSmd);
-                    notes.Add("CW 2.5: integrated non-removable M203 UGBL with original OSA GL animations");
-                }
-                var akimbo = TryGenerateCw25Akimbo(request, hands, weapon, clips, output, staging, modelDirectory, weaponName, materials, common, envStyle, viewOrigin, notes);
-                HashSet<string>? resolvedSounds = sounds?.Aliases.Keys.ToHashSet();
-                if (akimbo is not null)
-                {
-                    foreach (var (akName, akSeq) in akimbo.Sequences)
-                        cwSequences[akName] = akSeq;
-                    if (soundScript is not null)
-                    {
-                        var akSounds = CodSoundResolver.Resolve(CodSoundResolver.Aliases(akimbo.Sequences.Values.Select(v => v.Body)),
-                            request.SoundDirectory!.Trim(), output, weaponName, soundScript, cw25: true);
-                        if (akSounds is not null)
-                        {
-                            resolvedSounds ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                            foreach (var k in akSounds.Aliases.Keys) resolvedSounds.Add(k);
-                        }
-                    }
-                }
-                var cwLua = Cw25Lua.Write(output, new(weaponName, $"models/{modelDirectory}v_{weaponName}.mdl", $"models/{modelDirectory}w_{weaponName}.mdl",
-                    request.IncludeHands, groups.Select(group => group.Select(item => (item.Token, RootBone(item.Part.FilePath))).ToArray()).ToArray(),
-                    cwSequences, sight, wmCenter, request.PrintName.Trim(), resolvedSounds, emptyDefaults, suppressed, fire,
-                    codStats, partMods, partNames, partIcons, cwPack, bones, request.SubCategory.Trim(), request.Category.Trim(),
-                    muzzleOffsets, codGripPoses, gripLayers, opticSights, sightBgIndex, strapBgIndex,
-                    handguardBgIndex, railLaserBgIndex, hasLaserTop, hasLaserSide, backupSights, wmOffset,
-                    selectIcon, slotIcons, particlePcf, ironReticle, integratedM203, m203Sight, akimbo));
-                return new(viewQc, worldQc, sequences, activeLayersList(gripLayers), missing,
-                    AttachmentQcs: akimbo is not null ? [akimbo.QcFile] : null,
-                    LuaDirectory: cwLua, MaterialLog: materialLog, Sounds: sounds, Notes: notes);
             }
             var attachmentDirectory = $"{modelDirectory}attachments/{weaponName}/";
             var attachmentQcs = separate ? WriteAttachmentModels(output, staging, groups, attachmentDirectory, common, clips) : [];
@@ -997,8 +855,6 @@ public static partial class QcProjectGenerator
 
     private static SkeletonMergePlan Plan(IEnumerable<ModelPartSpec> parts) =>
         SkeletonMergePlan.Build(parts.Select(AnimationExportEngine.ToCompatibilityPart), false);
-
-    private static IReadOnlyList<string> activeLayersList(string[] gripLayers) => gripLayers;
 
     private static Dictionary<string, Vector3> CollectMuzzleOffsets(IReadOnlyList<(ModelPartSpec Part, string Token)[]> groups)
     {
@@ -1517,58 +1373,6 @@ public static partial class QcProjectGenerator
             }
         SmdAnimationExporter.Save(output, baked, Inches);
         return Math.Max(1, (int)baked.GetAnimationFrameCount());
-    }
-
-    /// <summary>
-    /// CoD reload/raise clips often author ik_in_start_left_hand -> ik_in_end_left_hand across only 2–4 frames (66–133 ms)
-    /// while leaving 15–20 frames of post-reload weapon settle, which snaps the left wrist onto the handguard or vertical
-    /// foregrip abruptly. Widens tight return windows into the available settle tail so smoothstep IK blends naturally.
-    /// </summary>
-    private static string SmoothLeftHandReturnCast(string file, string staging, bool isForegrip)
-    {
-        var cast = CastReader.Load(file);
-        var animation = cast.RootNodes.SelectMany(DescendantsAndSelf).OfType<AnimationNode>().FirstOrDefault();
-        if (animation is null) return file;
-        var tracks = animation.NotificationTracks.ToArray();
-        var ikInStartTrack = tracks.FirstOrDefault(t => string.Equals(t.Name?.Trim(), "ik_in_start_left_hand", StringComparison.Ordinal));
-        var ikInEndTrack = tracks.FirstOrDefault(t => string.Equals(t.Name?.Trim(), "ik_in_end_left_hand", StringComparison.Ordinal));
-        if (ikInStartTrack is null || ikInEndTrack is null) return file;
-
-        var startKeys = Frames(ikInStartTrack.KeyFrameBuffer).ToArray();
-        var endKeys = Frames(ikInEndTrack.KeyFrameBuffer).ToArray();
-        if (startKeys.Length != 1 || endKeys.Length != 1 || endKeys[0] < startKeys[0]) return file;
-
-        var ikStart = startKeys[0];
-        var ikEnd = endKeys[0];
-        var fps = animation.Framerate > 0 ? animation.Framerate : 30f;
-        var curveMax = animation.Children.OfType<CurveNode>()
-            .SelectMany(c => Frames(c.KeyFrameBuffer))
-            .DefaultIfEmpty(0f).Max();
-        var noteMax = tracks.SelectMany(t => Frames(t.KeyFrameBuffer)).DefaultIfEmpty(0f).Max();
-        var lastFrame = MathF.Max(curveMax, noteMax);
-
-        var minWindow = MathF.Round((isForegrip ? 0.42f : 0.33f) * fps);
-        var maxEnd = lastFrame - MathF.Max(2f, MathF.Round(0.08f * fps));
-        var targetEnd = MathF.Min(maxEnd, ikStart + minWindow);
-        if (targetEnd <= ikEnd + 0.5f) return file;
-
-        static void SetSingleFrame(NotificationTrackNode track, float frame)
-        {
-            var u = (uint)Math.Max(0, (int)MathF.Round(frame));
-            track.Properties["kb"] = new CastArrayProperty<uint>([u]);
-        }
-
-        SetSingleFrame(ikInEndTrack, targetEnd);
-        var fingerEndTrack = tracks.FirstOrDefault(t => string.Equals(t.Name?.Trim(), "fingers_in_end_left_hand", StringComparison.Ordinal));
-        if (fingerEndTrack is not null && Frames(fingerEndTrack.KeyFrameBuffer).ToArray() is { Length: 1 } fEnd && fEnd[0] < targetEnd + 1f)
-            SetSingleFrame(fingerEndTrack, MathF.Min(lastFrame - 1f, targetEnd + 1f));
-        var fingerStartTrack = tracks.FirstOrDefault(t => string.Equals(t.Name?.Trim(), "fingers_in_start_left_hand", StringComparison.Ordinal));
-        if (fingerStartTrack is not null && Frames(fingerStartTrack.KeyFrameBuffer).ToArray() is { Length: 1 } fStart && fStart[0] < targetEnd)
-            SetSingleFrame(fingerStartTrack, MathF.Max(fStart[0], ikStart + (targetEnd - ikStart) * 0.25f));
-
-        var staged = Path.Combine(staging, $"{Path.GetFileNameWithoutExtension(file)}_smooth_{(isForegrip ? "fg" : "std")}.cast");
-        CastWriter.Save(staged, cast);
-        return staged;
     }
 
     private static (Vector3 P, Quaternion Q) Mul((Vector3 P, Quaternion Q) a, (Vector3 P, Quaternion Q) b) =>

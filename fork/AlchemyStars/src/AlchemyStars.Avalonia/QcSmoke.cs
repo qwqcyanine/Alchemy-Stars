@@ -306,7 +306,10 @@ internal static class QcSmoke
             var viewQc = File.ReadAllText(weaponResult.ViewModelQc);
             var worldQc = File.ReadAllText(weaponResult.WorldModelQc);
 
-            Req(sharedLua.Contains("SWEP.Base = \"cw_base\"", StringComparison.Ordinal), "missing cw_base");
+            var baseShellPath = Path.Combine(weaponOutDir, "lua", "weapons", "weapon_cw_cod_base", "shared.lua");
+            Req(File.Exists(baseShellPath) && File.ReadAllText(baseShellPath).Contains("SWEP.Base = \"cw_base\"", StringComparison.Ordinal), "missing weapon_cw_cod_base shell");
+            Req(sharedLua.Contains("SWEP.Base = \"weapon_cw_cod_base\"", StringComparison.Ordinal), "missing weapon_cw_cod_base parent");
+            Req(sharedLua.Contains("SWEP.CodFeatures = {", StringComparison.Ordinal) && !sharedLua.Contains("function SWEP:", StringComparison.Ordinal), "weapon shared.lua must be declarative");
             Req(sharedLua.Contains("SWEP.UseHands = true", StringComparison.Ordinal), "missing UseHands");
             Req(sharedLua.Contains("SWEP.WMUseVMAttachments = true", StringComparison.Ordinal), "missing WMUseVMAttachments");
             Req(!sharedLua.Contains("SWEP.WMAng = Vector(0, 0, 0)", StringComparison.Ordinal), "CW 2.5 WMAng must not be zeroed upside-down");
@@ -330,7 +333,9 @@ internal static class QcSmoke
                 && !scopeLua.Contains("reticle_chevron_clean", StringComparison.Ordinal), "CW 2.5 scope fallback should generate valid reticle instead of missing reticle_chevron_clean");
             Req(scopeQc.Contains("$cdmaterials \"cw2/attachments/lens/\"", StringComparison.Ordinal), "missing CW 2.5 lens cdmaterials");
             Req(!File.Exists(Path.Combine(packOutDir, "att_cod_iw7_fourx01_hide.qc")), "CW 2.5 must not emit MW Base _hide.qc");
-            Req(viewQc.Contains("$poseparameter \"grip_vert_offset\"", StringComparison.Ordinal), "missing grip_vert_offset poseparameter");
+            var animsBasicQc = File.ReadAllText(Path.Combine(weaponOutDir, "animations_basic.qc"));
+            Req(!viewQc.Contains("$poseparameter", StringComparison.Ordinal), "CW 2.5 must not emit Source $poseparameter delta layers");
+            Req(animsBasicQc.Contains("$sequence \"idle_grip\"", StringComparison.Ordinal) && animsBasicQc.Contains("$sequence \"reload_grip\"", StringComparison.Ordinal), "CW 2.5 missing full-sequence baked *_grip sequences");
             Req(!viewQc.Contains("aim_offset", StringComparison.Ordinal) && !viewQc.Contains("sprint_loop", StringComparison.Ordinal), "CW 2.5 QC must omit MWB/ARC9 locomotion layers");
             Req(soundsLua.Length > 0, "empty sh_sounds.lua");
 
@@ -658,7 +663,8 @@ internal static class QcSmoke
                 Req(File.Exists(Path.Combine(targetAddon, "models", "weapons", $"w_{slug}.mdl")), $"missing compiled w_{slug}.mdl");
                 var sharedLua = File.ReadAllText(Path.Combine(targetAddon, "lua", "weapons", $"cw_{slug}", "shared.lua"));
                 var soundsLua = File.ReadAllText(Path.Combine(targetAddon, "lua", "weapons", $"cw_{slug}", "sh_sounds.lua"));
-                Req(sharedLua.Contains("SWEP.Base = \"cw_base\"", StringComparison.Ordinal), $"{slug}: shared.lua missing cw_base");
+                Req(sharedLua.Contains("SWEP.Base = \"weapon_cw_cod_base\"", StringComparison.Ordinal), $"{slug}: shared.lua missing weapon_cw_cod_base");
+                Req(!sharedLua.Contains("function SWEP:", StringComparison.Ordinal), $"{slug}: shared.lua must not contain inline SWEP methods");
                 Req(soundsLua.Length > 0, $"{slug}: empty sh_sounds.lua");
                 var srcSoundsDir = Path.Combine(env.ExportsIw7Dir, "auto_cache", target.WeaponId, "sounds");
                 var hasSourceFireWav = Directory.Exists(srcSoundsDir)
@@ -671,6 +677,8 @@ internal static class QcSmoke
                 }
                 Req(!File.Exists(Path.Combine(gmodBaseModels, $"v_{slug}.mdl")), $"{slug}: stray model leaked into garrysmod/models");
             }
+            Req(File.Exists(Path.Combine(targetAddon, "lua", "weapons", "weapon_cw_cod_base", "shared.lua")), "missing deployed weapon_cw_cod_base/shared.lua");
+            Req(File.Exists(Path.Combine(targetAddon, "lua", "autorun", Cw25Runtime.FileName)), $"missing deployed {Cw25Runtime.FileName}");
             Req(Directory.GetFiles(Path.Combine(targetAddon, "models", "cod_attachments"), "att_cod_*.mdl").Length > 0, "missing compiled att_cod_*.mdl");
             Req(File.Exists(Path.Combine(targetAddon, "particles", "cod_cw25_muzzle.pcf")), "missing cod_cw25_muzzle.pcf");
 

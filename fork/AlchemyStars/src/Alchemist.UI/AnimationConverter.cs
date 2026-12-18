@@ -183,7 +183,8 @@ namespace Alchemist.UI
         internal static SkeletonAnimation Bake(
             SkeletonMergePlan mergePlan, Animation animation, IKSettings lSettings, IKSettings rSettings,
             bool bakeRelevantBonesOnly, bool matchOldCallOfDuty, int weaponFollowMode = 0, string followMount = "tag_weapon",
-            bool smoothIkTransitions = false)
+            bool smoothIkTransitions = false,
+            Action<Skeleton, AnimationPlayer, IKTwoBoneSolver?, IKTwoBoneSolver?, SkeletonAnimationSampler?, SkeletonAnimationSampler?>? customIkWeights = null)
         {
             var skeleton = mergePlan.Skeleton;
             Logging.Logger.Info($"Attempting to convert: {animation.Name}");
@@ -407,21 +408,29 @@ namespace Alchemist.UI
                             break;
                         case "fingers_out_start_left_hand":
                         case "fingers_in_end_left_hand":
+                        case "ik_fingers_out_start_left_hand":
+                        case "ik_fingers_in_end_left_hand":
                             Logging.Logger.Info($"Adding Left Hand Finger 1.0 weights from: {note.Name} ({note.KeyFrames.Count} frames)");
                             AddShiftedWeights(plSampler?.Weights, note.KeyFrames, sampler.StartFrame, 1);
                             break;
                         case "fingers_in_start_left_hand":
                         case "fingers_out_end_left_hand":
+                        case "ik_fingers_in_start_left_hand":
+                        case "ik_fingers_out_end_left_hand":
                             Logging.Logger.Info($"Adding Left Hand Finger 0.0 weights from: {note.Name} ({note.KeyFrames.Count} frames)");
                             AddShiftedWeights(plSampler?.Weights, note.KeyFrames, sampler.StartFrame, 0);
                             break;
                         case "fingers_out_start_right_hand":
                         case "fingers_in_end_right_hand":
+                        case "ik_fingers_out_start_right_hand":
+                        case "ik_fingers_in_end_right_hand":
                             Logging.Logger.Info($"Adding Right Hand Finger 1.0 weights from: {note.Name} ({note.KeyFrames.Count} frames)");
                             AddShiftedWeights(prSampler?.Weights, note.KeyFrames, sampler.StartFrame, 1);
                             break;
                         case "fingers_in_start_right_hand":
                         case "fingers_out_end_right_hand":
+                        case "ik_fingers_in_start_right_hand":
+                        case "ik_fingers_out_end_right_hand":
                             Logging.Logger.Info($"Adding Right Hand Finger 0.0 weights from: {note.Name} ({note.KeyFrames.Count} frames)");
                             AddShiftedWeights(prSampler?.Weights, note.KeyFrames, sampler.StartFrame, 0);
                             break;
@@ -457,79 +466,86 @@ namespace Alchemist.UI
                     solver.MoverWeights.Insert(0, new(0, 0));
             }
 
-            // Pistols and several bolt/lever clips animate the left hand off the grip in FK without authoring
-            // ik_out_start_left_hand / ik_in_start_left_hand notetracks. An empty Weights list defaults IKTwoBoneSolver
-            // to weight 1.0, gluing the left hand to tag_ik_loc_le ("force reload"). Measure the un-solved FK excursion
-            // between EndBone and TargetBone and smoothly release left-hand IK (and finger pose) while the hand leaves the grip.
-            if (lSolver is not null && lSolver.Weights.Count == 0 && lSolver.MoverWeights.Count == 0 && player.FrameCount > 2)
+            if (customIkWeights is not null)
             {
-                var nFrames = (int)MathF.Ceiling(player.FrameCount);
-                var fkDists = new float[nFrames];
-                for (var f = 0; f < nFrames; f++)
+                customIkWeights(skeleton, player, lSolver, rSolver, plSampler, prSampler);
+            }
+            else
+            {
+                // Pistols and several bolt/lever clips animate the left hand off the grip in FK without authoring
+                // ik_out_start_left_hand / ik_in_start_left_hand notetracks. An empty Weights list defaults IKTwoBoneSolver
+                // to weight 1.0, gluing the left hand to tag_ik_loc_le ("force reload"). Measure the un-solved FK excursion
+                // between EndBone and TargetBone and smoothly release left-hand IK (and finger pose) while the hand leaves the grip.
+                if (lSolver is not null && lSolver.Weights.Count == 0 && lSolver.MoverWeights.Count == 0 && player.FrameCount > 2)
                 {
-                    skeleton.InitializeAnimationTransforms();
-                    foreach (var layer in player.Layers)
-                    {
-                        if (ReferenceEquals(layer, plSampler)) continue;
-                        layer.Update(f, AnimationSampleType.AbsoluteFrameTime);
-                    }
-                    NormalizeSampledRotations(skeleton);
-                    skeleton.Update();
-                    fkDists[f] = Vector3.Distance(lSolver.EndBone.WorldTranslation, lSolver.TargetBone.WorldTranslation);
-                }
-
-                var restDist = MathF.Min(fkDists[0], fkDists[^1]);
-                var maxExcursion = 0f;
-                for (var f = 0; f < nFrames; f++)
-                    maxExcursion = MathF.Max(maxExcursion, fkDists[f] - restDist);
-
-                // > 2.0 cm (~0.8 in) FK excursion from the grip target means the hand genuinely leaves the weapon.
-                if (maxExcursion > 2.0f)
-                {
-                    var releaseFingerPose = plSampler is not null && plSampler.Weights.Count == 0;
+                    var nFrames = (int)MathF.Ceiling(player.FrameCount);
+                    var fkDists = new float[nFrames];
                     for (var f = 0; f < nFrames; f++)
                     {
-                        var excursion = fkDists[f] - restDist;
-                        var t = Math.Clamp((excursion - 0.8f) / 3.2f, 0f, 1f);
-                        var w = 1f - t * t * (3f - 2f * t);
-                        lSolver.Weights.Add(new(f, w));
-                        if (releaseFingerPose)
-                            plSampler!.Weights.Add(new(f, w));
-                    }
-                    Logging.Logger.Info($"Auto-released Left Hand IK across FK excursion ({maxExcursion:0.0} cm) on un-notetracked clip.");
-                }
-            }
-
-            if (smoothIkTransitions)
-            {
-                static void SmoothStepRamps(List<AnimationKeyFrame<float, float>>? keys)
-                {
-                    if (keys is null || keys.Count < 2) return;
-                    var expanded = new List<AnimationKeyFrame<float, float>>(keys.Count * 4);
-                    for (var idx = 0; idx < keys.Count; idx++)
-                    {
-                        var cur = keys[idx];
-                        expanded.Add(cur);
-                        if (idx + 1 >= keys.Count) continue;
-                        var next = keys[idx + 1];
-                        var span = next.Frame - cur.Frame;
-                        if (span < 2f || MathF.Abs(next.Value - cur.Value) < 1e-4f) continue;
-                        var firstStep = (int)MathF.Floor(cur.Frame) + 1;
-                        var lastStep = (int)MathF.Ceiling(next.Frame) - 1;
-                        for (var f = firstStep; f <= lastStep; f++)
+                        skeleton.InitializeAnimationTransforms();
+                        foreach (var layer in player.Layers)
                         {
-                            var t = Math.Clamp((f - cur.Frame) / span, 0f, 1f);
-                            var s = t * t * (3f - 2f * t);
-                            expanded.Add(new(f, cur.Value + (next.Value - cur.Value) * s));
+                            if (ReferenceEquals(layer, plSampler)) continue;
+                            layer.Update(f, AnimationSampleType.AbsoluteFrameTime);
                         }
+                        NormalizeSampledRotations(skeleton);
+                        skeleton.Update();
+                        fkDists[f] = Vector3.Distance(lSolver.EndBone.WorldTranslation, lSolver.TargetBone.WorldTranslation);
                     }
-                    keys.Clear();
-                    keys.AddRange(expanded);
+
+                    var restDist = MathF.Min(fkDists[0], fkDists[^1]);
+                    var maxExcursion = 0f;
+                    for (var f = 0; f < nFrames; f++)
+                        maxExcursion = MathF.Max(maxExcursion, fkDists[f] - restDist);
+
+                    // > 2.0 cm (~0.8 in) FK excursion from the grip target means the hand genuinely leaves the weapon.
+                    if (maxExcursion > 2.0f)
+                    {
+                        var releaseFingerPose = plSampler is not null && plSampler.Weights.Count == 0;
+                        for (var f = 0; f < nFrames; f++)
+                        {
+                            var excursion = fkDists[f] - restDist;
+                            var t = Math.Clamp((excursion - 0.8f) / 3.2f, 0f, 1f);
+                            var w = 1f - t * t * (3f - 2f * t);
+                            lSolver.Weights.Add(new(f, w));
+                            if (releaseFingerPose)
+                                plSampler!.Weights.Add(new(f, w));
+                        }
+                        Logging.Logger.Info($"Auto-released Left Hand IK across FK excursion ({maxExcursion:0.0} cm) on un-notetracked clip.");
+                    }
                 }
-                SmoothStepRamps(lSolver?.Weights);
-                SmoothStepRamps(rSolver?.Weights);
-                SmoothStepRamps(plSampler?.Weights);
-                SmoothStepRamps(prSampler?.Weights);
+
+                if (smoothIkTransitions)
+                {
+                    static void SmoothStepRamps(List<AnimationKeyFrame<float, float>>? keys)
+                    {
+                        if (keys is null || keys.Count < 2) return;
+                        var expanded = new List<AnimationKeyFrame<float, float>>(keys.Count * 4);
+                        for (var idx = 0; idx < keys.Count; idx++)
+                        {
+                            var cur = keys[idx];
+                            expanded.Add(cur);
+                            if (idx + 1 >= keys.Count) continue;
+                            var next = keys[idx + 1];
+                            var span = next.Frame - cur.Frame;
+                            if (span < 2f || MathF.Abs(next.Value - cur.Value) < 1e-4f) continue;
+                            var firstStep = (int)MathF.Floor(cur.Frame) + 1;
+                            var lastStep = (int)MathF.Ceiling(next.Frame) - 1;
+                            for (var f = firstStep; f <= lastStep; f++)
+                            {
+                                var t = Math.Clamp((f - cur.Frame) / span, 0f, 1f);
+                                var s = t * t * (3f - 2f * t);
+                                expanded.Add(new(f, cur.Value + (next.Value - cur.Value) * s));
+                            }
+                        }
+                        keys.Clear();
+                        keys.AddRange(expanded);
+                    }
+                    SmoothStepRamps(lSolver?.Weights);
+                    SmoothStepRamps(rSolver?.Weights);
+                    SmoothStepRamps(plSampler?.Weights);
+                    SmoothStepRamps(prSampler?.Weights);
+                }
             }
 
             //var v = new (Vector3, Quaternion)[skeleton.Bones.Count];

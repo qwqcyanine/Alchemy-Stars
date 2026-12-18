@@ -14,20 +14,24 @@ public sealed record Cw25AkimboSpec(
     float ReloadTime,
     float ReloadHalt,
     float DrawTime,
+    bool IsIdenticalPair,
+    bool HasSwitchAnim,
+    float SwitchDuration,
     IReadOnlyDictionary<string, (int Frames, int? MagFrame, string Body)> Sequences);
 
 public static partial class QcProjectGenerator
 {
     /// <summary>
-    /// Detects sibling original IW7 akimbo split models (*akimbol*_LOD0.cast + *akimbor*_LOD0.cast) next to the
-    /// weapon model, composes their dual-hand animations onto tag_weapon_left / tag_weapon_right, and writes a
-    /// standalone weapon_viewmodel_akimbo.qc compiling to v_&lt;weaponName&gt;_akimbo.mdl.
+    /// Builds a standalone dual-wield viewmodel (<c>weapon_viewmodel_akimbo.qc</c> -> <c>v_&lt;weaponName&gt;_akimbo.mdl</c>)
+    /// from either dedicated split models (<c>*akimbol*</c> + <c>*akimbor*</c>, e.g. Type-2 / R-VN) or identical dual copies
+    /// of the primary weapon model when paired <c>*_l / *_r</c> (or <c>*_lhand / *_rhand</c>) clips are present (7 IW7 pistols + M.2187).
     /// </summary>
-    private static Cw25AkimboSpec? TryGenerateCw25Akimbo(
+    internal static Cw25AkimboSpec? TryGenerateCw25Akimbo(
         QcProjectRequest request,
         ModelPartSpec hands,
         ModelPartSpec weapon,
         Dictionary<string, string> clips,
+        Cw25Traits traits,
         string output,
         string staging,
         string modelDirectory,
@@ -38,19 +42,6 @@ public static partial class QcProjectGenerator
         Vector3 viewOrigin,
         List<string> notes)
     {
-        var weaponDir = Path.GetDirectoryName(weapon.FilePath);
-        var modelsRoot = weaponDir is not null ? Directory.GetParent(weaponDir)?.FullName : null;
-        if (string.IsNullOrEmpty(modelsRoot) || !Directory.Exists(modelsRoot)) return null;
-
-        var leftCast = Directory.GetFiles(modelsRoot, "*akimbol*_LOD0.cast", SearchOption.AllDirectories)
-            .OrderBy(p => p.Length).FirstOrDefault();
-        var rightCast = Directory.GetFiles(modelsRoot, "*akimbor*_LOD0.cast", SearchOption.AllDirectories)
-            .OrderBy(p => p.Length).FirstOrDefault();
-        if (leftCast is null || rightCast is null) return null;
-
-        // Detect akimbo combat mode from authored clips:
-        //  - Shoot mode (Type-2 iw7_fmg): akimbo_idle_l/r + akimbo_fire_l/r + akimbo_reload_l/r + akimbo_raise_l/r + akimbo_drop_l/r
-        //  - Melee mode (R-VN iw7_rvn): idle_l/r + melee_charge_l/r + raise_l/r + drop_l/r
         string? PickClip(params string[] keys)
         {
             foreach (var k in keys)
@@ -58,12 +49,32 @@ public static partial class QcProjectGenerator
             return null;
         }
 
-        var idleL = PickClip("akimbo_idle_l", "idle_l");
-        var idleR = PickClip("akimbo_idle_r", "idle_r");
+        var idleL = PickClip("akimbo_idle_l", "idle_akimbo_l", "idle_lhand", "idle_l");
+        var idleR = PickClip("akimbo_idle_r", "idle_akimbo_r", "idle_rhand", "idle_r");
         if (idleL is null || idleR is null) return null;
 
-        var fireL = PickClip("akimbo_fire_l");
-        var fireR = PickClip("akimbo_fire_r");
+        var weaponDir = Path.GetDirectoryName(weapon.FilePath);
+        var modelsRoot = weaponDir is not null ? Directory.GetParent(weaponDir)?.FullName : null;
+        string? leftCast = null, rightCast = null;
+        if (!string.IsNullOrEmpty(modelsRoot) && Directory.Exists(modelsRoot))
+        {
+            leftCast = Directory.GetFiles(modelsRoot, "*akimbol*_LOD0.cast", SearchOption.AllDirectories)
+                .OrderBy(p => p.Length).FirstOrDefault();
+            rightCast = Directory.GetFiles(modelsRoot, "*akimbor*_LOD0.cast", SearchOption.AllDirectories)
+                .OrderBy(p => p.Length).FirstOrDefault();
+        }
+
+        var isIdenticalPair = leftCast is null || rightCast is null;
+        if (isIdenticalPair)
+        {
+            if (!traits.AkimboAttachment && traits.AltMode is not (Iw7AltModeKind.AkimboSplit or Iw7AltModeKind.AkimboMelee))
+                return null;
+            leftCast = weapon.FilePath;
+            rightCast = weapon.FilePath;
+        }
+
+        var fireL = PickClip("akimbo_fire_l", "fire_akimbo_l", "fire_lhand", "fire_l", "fire_fire_l");
+        var fireR = PickClip("akimbo_fire_r", "fire_akimbo_r", "fire_rhand", "fire_r", "fire_fire_r");
         var meleeL = PickClip("melee_charge_l", "akimbo_melee_l");
         var meleeR = PickClip("melee_charge_r", "akimbo_melee_r");
 
@@ -72,23 +83,28 @@ public static partial class QcProjectGenerator
         else if (meleeL is not null && meleeR is not null) mode = "melee";
         else return null;
 
-        var reloadL = PickClip("akimbo_reload_l", "reload_l");
-        var reloadR = PickClip("akimbo_reload_r", "reload_r");
-        var raiseL = PickClip("akimbo_raise_l", "raise_l");
-        var raiseR = PickClip("akimbo_raise_r", "raise_r");
-        var dropL = PickClip("akimbo_drop_l", "drop_l");
-        var dropR = PickClip("akimbo_drop_r", "drop_r");
+        var reloadL = PickClip("akimbo_reload_l", "reload_akimbo_l", "reload_lhand", "reload_l");
+        var reloadR = PickClip("akimbo_reload_r", "reload_akimbo_r", "reload_rhand", "reload_r");
+        var reloadFastL = PickClip("reload_fast_akimbo_l", "reload_fast_lhand", "reload_l_fast");
+        var reloadFastR = PickClip("reload_fast_akimbo_r", "reload_fast_rhand", "reload_r_fast");
+        var rechamL = PickClip("rechamber_lhand", "rechamber_l");
+        var rechamR = PickClip("rechamber_rhand", "rechamber_r");
+        var raiseL = PickClip("akimbo_raise_l", "raise_akimbo_l", "raise_lhand", "raise_l", "pullout_l");
+        var raiseR = PickClip("akimbo_raise_r", "raise_akimbo_r", "raise_rhand", "raise_r", "pullout_r");
+        var dropL = PickClip("akimbo_drop_l", "drop_akimbo_l", "drop_lhand", "drop_l", "putaway_l");
+        var dropR = PickClip("akimbo_drop_r", "drop_akimbo_r", "drop_rhand", "drop_r", "putaway_r");
+        var switchL = PickClip("akimbo_switch_l");
+        var switchR = PickClip("akimbo_switch_r");
 
-        // Convert any textures unique to the akimbo split models into the weapon's materials directory.
-        if (request.ConvertMaterials)
+        if (!isIdenticalPair && request.ConvertMaterials)
         {
             var matOut = Path.Combine(output, "materials", materials.Replace('/', Path.DirectorySeparatorChar));
-            CodMaterialConverter.Convert([leftCast, rightCast], matOut, materials, envStyle, request.MaterialMaxSize, surfaceGgx: request.SurfaceGgx);
+            CodMaterialConverter.Convert([leftCast!, rightCast!], matOut, materials, envStyle, request.MaterialMaxSize, surfaceGgx: request.SurfaceGgx);
         }
 
         var handsPart = new Part { FilePath = hands.FilePath, Type = PartType.ViewHands };
-        var leftPart = new Part { FilePath = leftCast, Type = PartType.Weapon, ParentBoneTag = "tag_weapon" };
-        var rightPart = new Part { FilePath = rightCast, Type = PartType.Weapon, ParentBoneTag = "tag_weapon" };
+        var leftPart = new Part { FilePath = leftCast!, Type = PartType.Weapon, ParentBoneTag = "tag_weapon" };
+        var rightPart = new Part { FilePath = rightCast!, Type = PartType.Weapon, ParentBoneTag = "tag_weapon" };
 
         var leftPlan = SkeletonMergePlan.Build([handsPart, leftPart], false);
         var rightPlan = SkeletonMergePlan.Build([handsPart, rightPart], false);
@@ -98,53 +114,82 @@ public static partial class QcProjectGenerator
         MayaCastPackage.SaveModel(akimboMerged, finalPlan, AnimationConverter.TranslatorFactory);
 
         var handsMeshCount = MeshCount(hands.FilePath);
-        var leftMeshCount = MeshCount(leftCast);
-        var rightMeshCount = MeshCount(rightCast);
+        var leftMeshCount = MeshCount(leftCast!);
+        var rightMeshCount = MeshCount(rightCast!);
 
-        // Hide folded backup sights / optic rails / cosmetic charms on the akimbo split models.
+        // Hide folded backup sights / optic rails / cosmetic charms / sling straps / spare reload mags on akimbo guns.
         var akimboExclude = SubtreeBones(finalPlan.Skeleton, new HashSet<string>(
             ["tag_sight_off", "tag_sight_off2", "tag_sight_off__left", "tag_sight_off2__left",
-             "tag_sight_off__right", "tag_sight_off2__right", "tag_cosmetic", "tag_cosmetic__left", "tag_cosmetic__right"],
+             "tag_sight_off__right", "tag_sight_off2__right", "tag_rail__left", "tag_rail__right",
+             "j_rail_rot__left", "j_rail_rot__right", "tag_cosmetic", "tag_cosmetic__left", "tag_cosmetic__right"],
             StringComparer.OrdinalIgnoreCase));
-
-        SmdModelExporter.Save(Path.Combine(output, "meshes", "akimbo_left.smd"), akimboMerged, finalPlan.Skeleton, Inches,
-            skipMeshes: handsMeshCount, takeMeshes: leftMeshCount, excludeTriangleBones: akimboExclude);
-        SmdModelExporter.Save(Path.Combine(output, "meshes", "akimbo_right.smd"), akimboMerged, finalPlan.Skeleton, Inches,
-            skipMeshes: handsMeshCount + leftMeshCount, takeMeshes: rightMeshCount, excludeTriangleBones: akimboExclude);
-
-        File.WriteAllText(Path.Combine(output, "meshes_akimbo.qc"),
-            "$bodygroup \"akimbo_left\"\n{\n\tstudio \"meshes/akimbo_left.smd\"\n}\n" +
-            "$bodygroup \"akimbo_right\"\n{\n\tstudio \"meshes/akimbo_right.smd\"\n}\n");
-
-        // Keep skeleton well under studiomdl's 256-bone cap by dropping leg bones and unused optic tags on the split halves.
-        static bool DropUnusedAkimboBone(SkeletonBone b)
+        foreach (var bone in finalPlan.Skeleton.Bones)
         {
-            if (IsLegBone(b)) return true;
-            var n = b.Name ?? "";
-            if ((n.EndsWith("__left", StringComparison.OrdinalIgnoreCase) || n.EndsWith("__right", StringComparison.OrdinalIgnoreCase))
-                && (n.StartsWith("tag_acog", StringComparison.OrdinalIgnoreCase)
-                    || n.StartsWith("tag_elo", StringComparison.OrdinalIgnoreCase)
-                    || n.StartsWith("tag_hybrid", StringComparison.OrdinalIgnoreCase)
-                    || n.StartsWith("tag_phase", StringComparison.OrdinalIgnoreCase)
-                    || n.StartsWith("tag_reflex", StringComparison.OrdinalIgnoreCase)
-                    || n.StartsWith("tag_thermal", StringComparison.OrdinalIgnoreCase)
-                    || n.StartsWith("tag_folding_grip", StringComparison.OrdinalIgnoreCase)
-                    || n.StartsWith("tag_cosmetic", StringComparison.OrdinalIgnoreCase)
-                    || n.StartsWith("tag_ik_loc_", StringComparison.OrdinalIgnoreCase)
-                    || n.StartsWith("tag_reticle_invis", StringComparison.OrdinalIgnoreCase)
-                    || n.StartsWith("tag_sight_off", StringComparison.OrdinalIgnoreCase)
-                    || n.StartsWith("tag_silencer", StringComparison.OrdinalIgnoreCase)
-                    || n.StartsWith("tag_laser_attach", StringComparison.OrdinalIgnoreCase)
-                    || n.StartsWith("tag_brass", StringComparison.OrdinalIgnoreCase)))
-                return true;
-            return false;
+            if (bone.Name is { } bn && bn.Contains("_strap_", StringComparison.OrdinalIgnoreCase))
+                akimboExclude.Add(bn);
         }
-        var akimboBones = finalPlan.Skeleton.Bones.Where(b => !DropUnusedAkimboBone(b)).ToArray();
+
+        Func<IReadOnlySet<string>, bool> meshFilter = bones => !IsLaserRail(bones) && !IsCosmeticTestCharm(bones) && !IsSlingStrap(bones);
+        SmdModelExporter.Save(Path.Combine(output, "meshes", "akimbo_left.smd"), akimboMerged, finalPlan.Skeleton, Inches,
+            skipMeshes: handsMeshCount, takeMeshes: leftMeshCount, meshFilter: meshFilter, excludeTriangleBones: akimboExclude);
+        SmdModelExporter.Save(Path.Combine(output, "meshes", "akimbo_right.smd"), akimboMerged, finalPlan.Skeleton, Inches,
+            skipMeshes: handsMeshCount + leftMeshCount, takeMeshes: rightMeshCount, meshFilter: meshFilter, excludeTriangleBones: akimboExclude);
+
+        var meshesQc = new StringBuilder();
+        meshesQc.AppendLine("$bodygroup \"akimbo_left\"\n{\n\tstudio \"meshes/akimbo_left.smd\"\n}");
+        meshesQc.AppendLine("$bodygroup \"akimbo_right\"\n{\n\tstudio \"meshes/akimbo_right.smd\"\n}");
+        if (request.IncludeHands && File.Exists(Path.Combine(output, "meshes", "hands.smd")))
+            meshesQc.AppendLine("$bodygroup \"hands\"\n{\n\tstudio \"meshes/hands.smd\"\n\tblank\n}");
+        File.WriteAllText(Path.Combine(output, "meshes_akimbo.qc"), meshesQc.ToString());
+
+        // Drop leg bones and unweighted leaf helper tags on the split halves so every surviving bone's parent survives
+        // and total bone count stays comfortably below studiomdl's 256-bone limit.
+        var essentialTags = new HashSet<string>(
+            ["tag_weapon_left", "tag_weapon_right", "tag_flash__left", "tag_flash__right",
+             "tag_rvn_shock__left", "tag_rvn_shock__right", "tag_camera", "tag_playerhelmet"],
+            StringComparer.OrdinalIgnoreCase);
+
+        static bool IsPrunableHelperTag(string n, HashSet<string> essential)
+        {
+            if (essential.Contains(n)) return false;
+            if (!(n.EndsWith("__left", StringComparison.OrdinalIgnoreCase) || n.EndsWith("__right", StringComparison.OrdinalIgnoreCase)))
+                return false;
+            return n.StartsWith("tag_", StringComparison.OrdinalIgnoreCase)
+                || n.Contains("_strap_", StringComparison.OrdinalIgnoreCase);
+        }
+
+        var droppedSet = new HashSet<int>();
+        foreach (var b in finalPlan.Skeleton.Bones)
+            if (IsLegBone(b)) droppedSet.Add(b.Index);
+
+        // Iteratively prune leaf helper tags (bottom-up) so we never orphan a surviving child bone.
+        bool changed;
+        do
+        {
+            changed = false;
+            foreach (var b in finalPlan.Skeleton.Bones)
+            {
+                if (droppedSet.Contains(b.Index)) continue;
+                var n = b.Name ?? "";
+                if (!IsPrunableHelperTag(n, essentialTags)) continue;
+                var hasLiveChild = finalPlan.Skeleton.Bones.Any(c => !droppedSet.Contains(c.Index) && ReferenceEquals(c.Parent, b));
+                if (!hasLiveChild)
+                {
+                    droppedSet.Add(b.Index);
+                    changed = true;
+                }
+            }
+        } while (changed);
+
+        var akimboBones = finalPlan.Skeleton.Bones.Where(b => !droppedSet.Contains(b.Index)).ToArray();
         var akimboBoneNames = akimboBones.Select(b => b.Name!).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var bonesText = new StringBuilder(DefineBones(akimboBones, null, -viewOrigin));
-        var keepBones = new[] { "tag_weapon_left", "tag_weapon_right", "tag_flash__left", "tag_flash__right", "tag_rvn_shock__left", "tag_rvn_shock__right", "j_mag2__left", "j_mag2__right" }
-            .Where(akimboBoneNames.Contains);
+        var keepBones = new[]
+        {
+            "tag_weapon_left", "tag_weapon_right", "tag_flash__left", "tag_flash__right",
+            "tag_rvn_shock__left", "tag_rvn_shock__right", "j_mag2__left", "j_mag2__right"
+        }.Where(akimboBoneNames.Contains);
         bonesText.Append("\n// Bonemerge targets\n").Append(Bonemerges(keepBones));
         File.WriteAllText(Path.Combine(output, "bones_akimbo.qci"), bonesText.ToString());
 
@@ -157,7 +202,6 @@ public static partial class QcProjectGenerator
         attachText.AppendLine($"$attachment \"camera\" \"{PickBone("tag_camera", "tag_playerhelmet")}\" 0 0 0 rotate 0 0 0");
         File.WriteAllText(Path.Combine(output, "attachments_akimbo.qc"), attachText.ToString());
 
-        // Helper to bake one single-side clip without overriding the authored left/right wrist motion.
         SkeletonAnimation BakeSide(SkeletonMergePlan sidePlan, string clipPath)
         {
             var job = new AnimationExportJob(clipPath, Path.GetFileNameWithoutExtension(clipPath), staging, Fps,
@@ -309,8 +353,15 @@ public static partial class QcProjectGenerator
             EmitDualSeq("akimbo_fire_l", fireL!, idleR, false, true, loopSeq: false, includeEvents: false);
             EmitDualSeq("akimbo_fire_r", idleL, fireR!, true, false, loopSeq: false, includeEvents: false);
             EmitDualSeq("akimbo_fire_both", fireL!, fireR!, false, false, loopSeq: false, includeEvents: false);
+            if (rechamL is not null && rechamR is not null)
+            {
+                EmitDualSeq("akimbo_rechamber_l", rechamL, idleR, false, true, loopSeq: false, includeEvents: true);
+                EmitDualSeq("akimbo_rechamber_r", idleL, rechamR, true, false, loopSeq: false, includeEvents: true);
+            }
             if (reloadL is not null && reloadR is not null)
                 EmitDualSeq("akimbo_reload", reloadL, reloadR, false, false, loopSeq: false, includeEvents: true);
+            if (reloadFastL is not null && reloadFastR is not null)
+                EmitDualSeq("akimbo_reload_fast", reloadFastL, reloadFastR, false, false, loopSeq: false, includeEvents: true);
         }
         else
         {
@@ -321,18 +372,18 @@ public static partial class QcProjectGenerator
             EmitDualSeq("akimbo_draw", raiseL, raiseR, false, false, loopSeq: false, includeEvents: true);
         if (dropL is not null && dropR is not null)
             EmitDualSeq("akimbo_holster", dropL, dropR, false, false, loopSeq: false, includeEvents: false);
+        if (switchL is not null && switchR is not null)
+            EmitDualSeq("akimbo_switch", switchL, switchR, false, false, loopSeq: false, includeEvents: true);
 
         File.WriteAllText(Path.Combine(output, "animations_akimbo.qc"), animsQc.ToString());
 
         var akimboModelRel = $"{modelDirectory}v_{weaponName}_akimbo.mdl";
         var akimboQcPath = Path.Combine(output, "weapon_viewmodel_akimbo.qc");
-        var qc = new StringBuilder($"// Generated by Alchemy Stars from CAST assets (CW 2.5 Akimbo: {mode})\n");
+        var qc = new StringBuilder($"// Generated by Alchemy Stars from CAST assets (CW 2.5 Akimbo: {mode}, identicalPair={isIdenticalPair})\n");
         qc.AppendLine($"$modelname \"{akimboModelRel}\"");
         qc.AppendLine($"$origin {Number(viewOrigin.X)} {Number(viewOrigin.Y)} {Number(viewOrigin.Z)} -90");
         qc.AppendLine("$include \"meshes_akimbo.qc\"\n$include \"bones_akimbo.qci\"\n$include \"bones_chands.qci\"\n$include \"attachments_akimbo.qc\"");
         qc.Append(common);
-        qc.AppendLine("$ikchain rhand \"j_wrist_ri\" knee 0.707 0.707 0");
-        qc.AppendLine("$ikchain lhand \"j_wrist_le\" knee 0.707 0.707 0");
         qc.AppendLine("$include \"animations_akimbo.qc\"");
         File.WriteAllText(akimboQcPath, qc.ToString());
 
@@ -341,8 +392,11 @@ public static partial class QcProjectGenerator
         var reloadHalt = relFrames / Fps;
         var reloadTime = relMag is { } mf && mf > 0 && mf < relFrames ? mf / Fps : reloadHalt * 0.72f;
         var drawTime = akimboSequences.TryGetValue("akimbo_draw", out var dSeq) && dSeq.Frames > 0 ? dSeq.Frames / Fps : 0.55f;
+        var hasSwitch = akimboSequences.TryGetValue("akimbo_switch", out var swSeq);
+        var switchDur = hasSwitch && swSeq.Frames > 0 ? swSeq.Frames / Fps : 0.55f;
 
-        notes.Add($"CW 2.5 Akimbo ({mode}): {akimboSequences.Count} dual-wield sequences, {akimboBones.Length} bones -> {akimboModelRel}");
-        return new Cw25AkimboSpec("models/" + akimboModelRel, mode, akimboQcPath, reloadTime, reloadHalt, drawTime, akimboSequences);
+        notes.Add($"CW 2.5 Akimbo ({mode}, {(isIdenticalPair ? "identical-pair" : "split-model")}): {akimboSequences.Count} sequences, {akimboBones.Length} bones -> {akimboModelRel}");
+        return new Cw25AkimboSpec("models/" + akimboModelRel, mode, akimboQcPath, reloadTime, reloadHalt, drawTime,
+            isIdenticalPair, hasSwitch, switchDur, akimboSequences);
     }
 }

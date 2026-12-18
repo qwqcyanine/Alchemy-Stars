@@ -1,0 +1,141 @@
+using System.Numerics;
+
+namespace AlchemyStars.Engine;
+
+/// <summary>CoD attachment pack entry discovered for CW 2.5 (category, class, mount bone, optional local reticle position &amp; aim key).</summary>
+public sealed record Cw25PackPart(
+    string Category,
+    string Class,
+    string Mount,
+    Vector3? ReticleLocal = null,
+    string? AimKey = null,
+    Vector3? BackupReticleLocal = null,
+    float BackupRollDeg = 0f);
+
+/// <summary>Input specification passed to the CW 2.5 planner and Lua emitter.</summary>
+public sealed record Cw25Weapon(
+    string Name,
+    string ViewModel,
+    string WorldModel,
+    bool IncludeHands,
+    IReadOnlyList<(string Token, string Root)[]> Groups,
+    IReadOnlyDictionary<string, (int Frames, int? MagFrame, string Body)> Sequences,
+    (Vector3 Pos, Vector3 Ang)? Sight = null,
+    Vector3? WmCenter = null,
+    string PrintName = "",
+    IReadOnlyCollection<string>? Sounds = null,
+    IReadOnlyList<bool>? EmptyDefaults = null,
+    IReadOnlySet<string>? Suppressed = null,
+    CodFireSet? Fire = null,
+    Cod20Stats.Weapon? CodStats = null,
+    IReadOnlyDictionary<string, IReadOnlyDictionary<string, float>>? CodPartMods = null,
+    IReadOnlyDictionary<string, string>? CodPartNames = null,
+    IReadOnlyDictionary<string, string>? PartIcons = null,
+    IReadOnlyList<Cw25PackPart>? PackParts = null,
+    IReadOnlySet<string>? Mounts = null,
+    string SubCategory = "",
+    string Category = "",
+    IReadOnlyDictionary<string, Vector3>? MuzzleOffsets = null,
+    IReadOnlyDictionary<string, string>? GripPoses = null,
+    IReadOnlyList<string>? GripLayers = null,
+    IReadOnlyDictionary<string, (Vector3 Pos, Vector3 Ang)>? OpticSights = null,
+    int? SightBodygroupIndex = null,
+    int? StrapBodygroupIndex = null,
+    int? HandguardBodygroupIndex = null,
+    int? RailLaserBodygroupIndex = null,
+    bool HasLaserTop = false,
+    bool HasLaserSide = false,
+    IReadOnlyDictionary<string, (Vector3 Pos, Vector3 Ang)>? BackupSights = null,
+    (Vector3 Pos, Vector3 Ang)? WmOffset = null,
+    string? SelectIcon = null,
+    IReadOnlyDictionary<string, string>? SlotIcons = null,
+    string? ParticlePcf = null,
+    bool IronReticle = false,
+    bool IntegratedM203 = false,
+    (Vector3 Pos, Vector3 Ang)? M203Sight = null,
+    Cw25AkimboSpec? Akimbo = null,
+    (Vector3 Pos, Vector3 Ang)? AltSight = null);
+
+internal sealed record Cw25RechamberPlan(string Sequence, float Delay, float Rate);
+
+internal sealed record Cw25LauncherPlan(string Kind, int BlastRadius, int ReserveGive, bool TwoStageReload);
+
+internal sealed record Cw25UgblPlan(
+    string AttachmentName,
+    float SeatTime,
+    float HaltTime,
+    string IdleSeq,
+    string DrawSeq,
+    string HolsterSeq,
+    string ToGlSeq,
+    string FromGlSeq,
+    IReadOnlyList<(float Time, string Sound)> ReloadSounds);
+
+internal sealed record Cw25AltModePlan(
+    string Kind,
+    string? ToSeq,
+    string? FromSeq,
+    float ToDuration,
+    float FromDuration,
+    float? FireDelay = null,
+    int? Damage = null,
+    int? Shots = null,
+    float? HipSpread = null,
+    float? AimSpread = null,
+    float? ClumpSpread = null,
+    float? Recoil = null,
+    float? RangeMult = null,
+    bool? Automatic = null,
+    bool DisableRechamber = false,
+    IReadOnlyList<string>? FireModes = null,
+    (Vector3 Pos, Vector3 Ang)? AltSight = null,
+    IReadOnlyDictionary<string, string>? AltAnims = null);
+
+internal sealed record Cw25AdsChargePlan(float ChargeTime, float MaxDamageMult);
+
+/// <summary>Resolved, immutable plan for a CW 2.5 weapon, separating pure planning decisions from Lua text emission.</summary>
+internal sealed record Cw25WeaponPlan(
+    string Id,
+    string ClassName,
+    string PrintName,
+    string Category,
+    string SubCategory,
+    string Instructions,
+    string Ammo,
+    Cw25Traits Traits,
+    int ClipSize,
+    float FireDelay,
+    int Damage,
+    int Shots,
+    float HipSpread,
+    float AimSpread,
+    float? ClumpSpread,
+    float Recoil,
+    float PenMod,
+    bool Chamberable,
+    bool NoShells,
+    string? ShellKind,
+    float ShellDelay,
+    (int Velocity, float Drag)? Ballistics,
+    (float RangeInches, float FallOff)? EffectiveRange,
+    float DeployTime,
+    float ReloadTime,
+    float ReloadHalt,
+    float ReloadEmptyTime,
+    float ReloadEmptyHalt,
+    (float Start, float Insert, float Finish)? ShotgunReload,
+    string HoldNormal,
+    string HoldRun,
+    string FireModesLua,
+    bool Automatic,
+    string? DefaultOptic,
+    IReadOnlyDictionary<string, string> BaseAnims,
+    IReadOnlyDictionary<string, string>? GripAnims,
+    IReadOnlyList<string> GripClasses,
+    Cw25RechamberPlan? Rechamber,
+    Cw25LauncherPlan? Launcher,
+    Cw25UgblPlan? Ugbl,
+    Cw25AltModePlan? AltMode,
+    Cw25AdsChargePlan? AdsCharge,
+    Cw25AkimboSpec? Akimbo,
+    bool EmitAkimboSlotAttachment);
