@@ -25,6 +25,10 @@ internal static partial class Cw25Planner
             : weapon.Name;
         var category = weapon.Category.Length > 0 ? weapon.Category : "CW 2.5 - Generated";
         var subCategory = SubCategory(weapon);
+        var author = weapon.Author.Trim().Length > 0 ? weapon.Author.Trim() : "Alchemy Stars";
+        var slot = ResolveSlot(weapon, traits, subCategory);
+        var sightBgOff = traits.Profile?.HideSightBlank == true ? 2 : 1;
+        var rotaryBarrelBone = traits.Profile?.RotaryBarrelBone;
 
         var isLauncher = traits.IsLauncher;
         var isShotgun = traits.IsShotgun;
@@ -259,6 +263,10 @@ internal static partial class Cw25Planner
             PrintName: rawPrintName,
             Category: category,
             SubCategory: subCategory,
+            Author: author,
+            Slot: slot,
+            SightBgOff: sightBgOff,
+            RotaryBarrelBone: rotaryBarrelBone,
             Instructions: instructions,
             Ammo: ammo,
             Traits: traits,
@@ -628,6 +636,28 @@ internal static partial class Cw25Planner
         foreach (var c in candidates)
             if (sequences.ContainsKey(c)) return c;
         return null;
+    }
+
+    /// <summary>
+    /// Maps weapon class to GMod 0-indexed SWEP.Slot aligned with official CW 2.5 conventions:
+    /// 0 = Melee (HUD 1), 1 = Pistols (HUD 2), 2 = SMGs (HUD 3), 3 = ARs/Shotguns/Snipers/LMGs (HUD 4), 4 = Launchers (HUD 5).
+    /// </summary>
+    internal static int ResolveSlot(Cw25Weapon weapon, Cw25Traits traits, string subCategory)
+    {
+        if (traits.IsLauncher || subCategory.Equals("Launchers", StringComparison.OrdinalIgnoreCase))
+            return 4;
+        if (subCategory.Equals("Melee", StringComparison.OrdinalIgnoreCase))
+            return 0;
+        var weapClass = weapon.CodStats?.WeapClass;
+        if (subCategory.Equals("Pistols", StringComparison.OrdinalIgnoreCase)
+            || subCategory.Equals("Machine pistols", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(weapClass, "pistol", StringComparison.OrdinalIgnoreCase)
+            || traits.IsPistol)
+            return 1;
+        if (subCategory.Equals("Submachine guns", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(weapClass, "smg", StringComparison.OrdinalIgnoreCase))
+            return 2;
+        return 3;
     }
 
     private static string SubCategory(Cw25Weapon weapon)

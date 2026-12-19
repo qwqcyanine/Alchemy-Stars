@@ -24,7 +24,7 @@ if CLIENT then
     SWEP.SnapToGrip = true
     SWEP.ShellScale = 0.7
     SWEP.ShellOffsetMul = 1
-    SWEP.ShellPosOffset = {x = -2, y = 0, z = -3}
+    SWEP.ShellPosOffset = {x = 0, y = 0, z = 0}
 
     SWEP.DrawTraditionalWorldModel = false
     SWEP.WM = "__WORLD_MODEL__"
@@ -67,7 +67,7 @@ SWEP.FireModes = __FIRE_MODES__
 SWEP.Category = "__CATEGORY__"
 SWEP.SubCategory = "__SUBCATEGORY__"
 
-SWEP.Author = "Alchemy Stars"
+SWEP.Author = "__AUTHOR__"
 SWEP.Contact = ""
 SWEP.Purpose = ""
 SWEP.Instructions = "__INSTRUCTIONS__"

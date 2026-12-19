@@ -10,7 +10,7 @@ public sealed partial class MainWindowViewModel
 {
     private string legacyQcHandsFile = "", legacyQcWeaponFile = "", legacyQcAnimationsFolder = "", legacyQcSoundsFolder = "", legacyQcStatsFolder = "", legacyQcOutputFolder = "";
     private string legacyQcAttachmentSource = "", legacyQcReticleFolder = "", legacyQcIconFolder = "", legacyQcAttachmentPackOutput = "";
-    private string legacyQcModelName = "", legacyQcMaterialsPath = "", legacyQcPrintName = "", legacyQcAutoPrintName = "", legacyQcCategory = "", legacyQcLog = "";
+    private string legacyQcModelName = "", legacyQcMaterialsPath = "", legacyQcPrintName = "", legacyQcAutoPrintName = "", legacyQcCategory = "", legacyQcAuthor = "", legacyQcLog = "";
     private string? legacyQcSelectedAttachment;
 
     private LegacyEnvironmentInfo? legacyEnv;
@@ -50,6 +50,7 @@ public sealed partial class MainWindowViewModel
     public string LegacyQcWeaponFile { get => legacyQcWeaponFile; set { legacyQcWeaponFile = value ?? ""; OnPropertyChanged(); _ = FillLegacyQcPrintNameAsync(); } }
     public string LegacyQcPrintName { get => legacyQcPrintName; set { legacyQcPrintName = value ?? ""; OnPropertyChanged(); } }
     public string LegacyQcCategory { get => legacyQcCategory; set { legacyQcCategory = value ?? ""; OnPropertyChanged(); } }
+    public string LegacyQcAuthor { get => legacyQcAuthor; set { legacyQcAuthor = value ?? ""; OnPropertyChanged(); } }
     public ObservableCollection<string> LegacyQcAttachments { get; } = [];
     public string? LegacyQcSelectedAttachment { get => legacyQcSelectedAttachment; set { legacyQcSelectedAttachment = value; OnPropertyChanged(); } }
     public string LegacyQcAnimationsFolder { get => legacyQcAnimationsFolder; set { legacyQcAnimationsFolder = value ?? ""; OnPropertyChanged(); } }
@@ -248,7 +249,8 @@ public sealed partial class MainWindowViewModel
                 LegacyForceReExtract,
                 LegacyQcSurfaceGgx,
                 QcMaterialSizes[LegacyQcMaterialSizeIndex],
-                AppendLog);
+                AppendLog,
+                author: LegacyQcAuthor.Trim());
 
             AppendLog("\n=== 全部完成！进入 GMod 重开地图或 spawn 菜单即可使用 ===");
             RefreshLegacyCatalogStatuses();
@@ -414,6 +416,7 @@ public sealed partial class MainWindowViewModel
         Target = (int)LegacyQcTarget,
         SubCategory = LegacyQcSubCategoryValue,
         Category = LegacyQcCategory,
+        Author = LegacyQcAuthor,
         ConvertMaterials = LegacyQcConvertMaterials,
         SurfaceGgx = LegacyQcSurfaceGgx,
         MaterialMaxSize = QcMaterialSizes[LegacyQcMaterialSizeIndex],
@@ -441,6 +444,7 @@ public sealed partial class MainWindowViewModel
         LegacyQcTargetIndex = savedTarget >= 0 ? savedTarget : 0;
         LegacyQcSubCategoryIndex = Array.IndexOf(MwBaseLua.SubCategories, qc.SubCategory ?? "") + 1;
         LegacyQcCategory = qc.Category ?? "";
+        LegacyQcAuthor = qc.Author ?? "";
         LegacyQcConvertMaterials = qc.ConvertMaterials;
         LegacyQcSurfaceGgx = qc.SurfaceGgx;
         LegacyQcIncludeHands = qc.IncludeHands;
@@ -495,7 +499,8 @@ public sealed partial class MainWindowViewModel
                 SubCategory: LegacyQcSubCategoryValue,
                 Category: LegacyQcCategory.Trim(),
                 Trivia: null,
-                SurfaceGgx: LegacyQcSurfaceGgx);
+                SurfaceGgx: LegacyQcSurfaceGgx,
+                Author: LegacyQcAuthor.Trim());
             var result = await Task.Run(() => QcProjectGenerator.Generate(request));
             var sb = new StringBuilder();
             sb.AppendLine($"{result.ViewModelQc}\n{result.WorldModelQc}\n\n{Text.QcSequences} ({result.Sequences.Count}): {string.Join(", ", result.Sequences)}");
@@ -591,6 +596,7 @@ public sealed partial class UiText
     public string LegacyQcNavigation => L("老 COD QC", "Legacy COD QC");
     public string LegacyQcNavigationTooltip => L("老 COD 一键生成器（COD16 以前：全自动解包、转贴图、生成 CW 2.5 与编译进 GMod）", "Legacy COD Turnkey Builder (Pre-COD16: auto extract, convert, build CW 2.5 and compile to GMod)");
     public string LegacyQcHeader => L("老 COD 一键 GMod 生成器（COD16 以前）", "Legacy COD Turnkey GMod Builder (Pre-COD16)");
+    public string LegacyQcAuthorLabel => L("作者名（SWEP.Author，留空 = Alchemy Stars）", "Author (SWEP.Author, blank = Alchemy Stars)");
     public string LegacyQcHelp => L("全包一键模式：勾选下面的老 COD 武器直接生成完整 CW 2.5 插件并自动编译进 GMod（后续将加入 MWC）。也可把任意 Greyhound / Saluki 导出的根文件夹直接拖入本页，自动填好下方高级路径。", "Turnkey one-click mode: check weapons below to auto-extract assets, build CW 2.5 Lua/icons/particles, compile .mdl files via studiomdl, and install into your GMod addon. MWC coming soon. You can also drop any exported weapon root folder here to auto-fill manual fields.");
     public string LegacyQcTargetCw25Help => L("CW 2.5：生成共享配件包、v_/w_ 武器 QC+MDL、9lbw 贴图、HUD/菜单图标、原生 .pcf 枪口火焰粒子与完整 Lua。（MWC 将在后续加入）", "CW 2.5: generates shared attachment pack, v_/w_ weapon models, 9lbw materials, HUD/menu icons, native .pcf muzzle particles & Lua. (MWC coming soon.)");
     public string LegacyQcWeaponFile => L("武器主体 CAST（如 iw7_nv4_vm / vm_*）", "Weapon CAST (e.g. iw7_nv4_vm / vm_*)");

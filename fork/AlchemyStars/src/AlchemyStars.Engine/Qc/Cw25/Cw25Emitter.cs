@@ -618,7 +618,7 @@ public static partial class Cw25Lua
             ? "\n    SWEP.LaserPosAdjust = Vector(0, 0, 0)\n    SWEP.LaserAngAdjust = Angle(0, 0, 0)\n"
             : "";
         var sightBgLine = weapon.SightBodygroupIndex is { } bgIdx
-            ? $"SWEP.SightBGs = {{main = {bgIdx}, regular = 0, none = 1}}\n"
+            ? $"SWEP.SightBGs = {{main = {bgIdx}, regular = 0, none = {plan.SightBgOff}}}\n"
             : "";
         var ironsightFovLine = weapon.CodStats?.AdsZoomFov is > 0 and var zf
             ? $"\nSWEP.IronsightFOVOffset = {Num(Math.Clamp(65f - zf, 5f, 25f))}"
@@ -672,12 +672,13 @@ public static partial class Cw25Lua
             ("__ANIMATIONS__", BuildInitialAnimations(plan.BaseAnims)),
             ("__SOUNDS__", BuildSounds(weapon.Sequences, weapon.Sounds, plan.Launcher?.TwoStageReload == true)),
             ("__SPEED_DEC__", (traits.IsLauncher || traits.IsSniper ? 40 : traits.IsPistol ? 10 : 30).ToString(CultureInfo.InvariantCulture)),
-            ("__SLOT__", (traits.IsLauncher ? 4 : traits.IsPistol ? 1 : 3).ToString(CultureInfo.InvariantCulture)),
+            ("__SLOT__", plan.Slot.ToString(CultureInfo.InvariantCulture)),
             ("__HOLD_NORMAL__", plan.HoldNormal),
             ("__HOLD_RUN__", plan.HoldRun),
             ("__FIRE_MODES__", plan.FireModesLua),
             ("__CATEGORY__", MwBaseLua.LuaString(plan.Category)),
             ("__SUBCATEGORY__", MwBaseLua.LuaString(plan.SubCategory)),
+            ("__AUTHOR__", MwBaseLua.LuaString(plan.Author)),
             ("__INSTRUCTIONS__", MwBaseLua.LuaString(plan.Instructions)),
             ("__IRONSIGHT_FOV_LINE__", ironsightFovLine),
             ("__VIEW_MODEL__", MwBaseLua.LuaString(weapon.ViewModel)),
@@ -721,6 +722,10 @@ public static partial class Cw25Lua
 
         if (weapon.SightBodygroupIndex is { } sightBg)
             sb.AppendLine($"    sightBg = {sightBg},");
+        if (plan.SightBgOff != 1)
+            sb.AppendLine($"    sightBgOff = {plan.SightBgOff},");
+        if (plan.RotaryBarrelBone is { Length: > 0 } barrelBone)
+            sb.AppendLine($"    rotaryBarrel = {{bone = \"{MwBaseLua.LuaString(barrelBone)}\", maxSpeed = 1080, decay = 2.4}},");
         if (plan.DefaultOptic is { } defOpt)
             sb.AppendLine($"    defaultOptic = \"{MwBaseLua.LuaString(defOpt)}\",");
         if (weapon.IronReticle)

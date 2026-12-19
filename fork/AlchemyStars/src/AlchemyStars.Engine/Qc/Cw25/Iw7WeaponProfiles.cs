@@ -62,7 +62,10 @@ internal sealed record Iw7WeaponProfile(
     string? Suppressor = null,
     string? Foregrip = null,
     string? FactoryScope = null,
-    Iw7BoneRules Bones = Iw7BoneRules.None);
+    Iw7BoneRules Bones = Iw7BoneRules.None,
+    bool HideSightBlank = false,
+    bool IronReticle = false,
+    string? RotaryBarrelBone = null);
 
 internal static class Iw7WeaponProfiles
 {
@@ -115,13 +118,13 @@ internal static class Iw7WeaponProfiles
         ["ar57"]       = new("ar57",       Ballistics: (715, 0.000048f), Foregrip: "att_cod_ar57_foregrip"),                        // KBAR-32
         ["ake"]        = new("ake",        Energy: true),                                                                           // Volk
         ["fmg"]        = new("fmg",        Energy: true, AltMode: Iw7AltModeKind.AkimboSplit),                                      // Type-2 (live AR <-> Akimbo SMGs)
-        ["arclassic"]  = new("arclassic",  IntegratedGl: true),                                                                     // OSA (integrated M203 UGBL)
+        ["arclassic"]  = new("arclassic",  IntegratedGl: true, HideSightBlank: true),                                               // OSA (integrated M203 UGBL; folded sight blocks optics)
         ["vr"]         = new("vr",         Energy: true, FactoryScopeDefault: true, FactoryScope: "att_cod_vr_rifle_scope_mp"),     // X-Eon
         ["gauss"]      = new("gauss",      AdsCharge: true, Ballistics: (1520, 0.000006f)),                                         // G-Rail (ADS railgun auto-charge)
         ["rvn"]        = new("rvn",        Energy: true, TreatAsSmg: true, AltMode: Iw7AltModeKind.AkimboMelee),                    // R-VN (live 2-burst <-> Akimbo Taser)
 
         // Submachine Guns (9)
-        ["erad"]       = new("erad",       Energy: true),                                                                           // Erad
+        ["erad"]       = new("erad",       Energy: true, IronReticle: true),                                                        // Erad
         ["fhr"]        = new("fhr",        Ballistics: (715, 0.000048f)),                                                           // FHR-40
         ["crb"]        = new("crb"),                                                                                                // Karma-45
         ["ripper"]     = new("ripper",     AltMode: Iw7AltModeKind.RipperAr),                                                       // RPR Evo (live SMG <-> AR)
@@ -135,7 +138,7 @@ internal static class Iw7WeaponProfiles
         ["sdflmg"]     = new("sdflmg",     Energy: true, TreatAsLmg: true),                                                         // R.A.W.
         ["mauler"]     = new("mauler",     TreatAsLmg: true),                                                                       // Mauler
         ["lmg03"]      = new("lmg03",      Energy: true, TreatAsLmg: true),                                                         // Titan
-        ["minilmg"]    = new("minilmg",    TreatAsLmg: true),                                                                       // Auger
+        ["minilmg"]    = new("minilmg",    TreatAsLmg: true, RotaryBarrelBone: "j_barrel"),                                         // Auger
         ["unsalmg"]    = new("unsalmg",    TreatAsLmg: true),                                                                       // Atlas
 
         // Snipers & Marksman Rifles (8)
@@ -165,12 +168,12 @@ internal static class Iw7WeaponProfiles
         ["g18c"]       = new("g18c",       AkimboAttachment: true),                                                                 // Hornet
         ["g18"]        = new("g18",        AkimboAttachment: true),                                                                 // Kendall 44
         ["revolver"]   = new("revolver",   Revolver: true, AkimboAttachment: true),                                                 // Hailstorm
-        ["udm45"]      = new("udm45",      AkimboAttachment: true, Ballistics: (455, 0.000078f)),                                   // UDM
+        ["udm45"]      = new("udm45",      AkimboAttachment: true, IronReticle: true, Ballistics: (455, 0.000078f)),                // UDM
         ["mag"]        = new("mag",        Revolver: true, AkimboAttachment: true),                                                 // Stallion .44
 
         // Launchers (4)
         ["lockon"]     = new("lockon",     Launcher: Iw7Launcher.Rocket),                                                           // Spartan SA3
-        ["chargeshot"] = new("chargeshot", Launcher: Iw7Launcher.Plasma),                                                           // P-LAW
+        ["chargeshot"] = new("chargeshot", Launcher: Iw7Launcher.Plasma, IronReticle: true),                                        // P-LAW
         ["glprox"]     = new("glprox",     Launcher: Iw7Launcher.Grenade),                                                          // Howitzer
         ["venomx"]     = new("venomx",     Launcher: Iw7Launcher.Bio),                                                              // Venom-X
     };

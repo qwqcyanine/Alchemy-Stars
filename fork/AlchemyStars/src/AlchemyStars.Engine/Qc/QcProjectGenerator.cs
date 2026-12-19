@@ -46,7 +46,8 @@ public sealed record QcProjectRequest(
     string SubCategory = "",
     string Category = "",
     QcTrivia? Trivia = null,
-    bool SurfaceGgx = false);
+    bool SurfaceGgx = false,
+    string Author = "");
 
 /// <summary>ARC9 SWEP.Trivia values typed by the user; blank Manufacturer/Caliber come from the CoD dump, other blanks are left out.</summary>
 public sealed record QcTrivia(string Manufacturer = "", string Caliber = "", string Country = "", string Weight = "");
@@ -794,7 +795,7 @@ public static partial class QcProjectGenerator
 
     [GeneratedRegex(@"^\$sequence ""melee_(hit|miss)_\d+"" \{")] private static partial Regex MeleeSequence();
     [GeneratedRegex(@"^(?:viewmodel_|[vw]m_)(.+?)_rec(?:_|$)", RegexOptions.IgnoreCase)] private static partial Regex ReceiverName();
-    [GeneratedRegex(@"sightglass|sights?_glass|sightalpha|sights_holo|sights_trans", RegexOptions.IgnoreCase)] private static partial Regex BuiltInHoloGlass();
+    [GeneratedRegex(@"sightglass|sights?_glass|sightalpha|sights_holo", RegexOptions.IgnoreCase)] private static partial Regex BuiltInHoloGlass();
 
     private static IEnumerable<string> Events(string file, string sequence)
     {
@@ -880,8 +881,27 @@ public static partial class QcProjectGenerator
         // Chargeshot, Cheytac...) used to get IronsightPos 0,0,0 and no ADS at all.
         foreach (var bone in new[] { "tag_sight_on", "j_gun", "tag_weapon" })
             if (BoneInView(idleSmd, bone) is { } hip && BoneInView(adsSmd, bone) is { } ads)
-                return SolveCwSightFromPoses(hip, ads);
+                return SolveCwSightFromPoses(hip, LevelResidualRoll(ads));
         return null;
+    }
+
+    internal static (Vector3 P, Quaternion Q) LevelResidualRoll((Vector3 P, Quaternion Q) pose)
+    {
+        var x = Vector3.Transform(Vector3.UnitX, pose.Q);
+        var y = Vector3.Transform(Vector3.UnitY, pose.Q);
+        var z = Vector3.Transform(Vector3.UnitZ, pose.Q);
+        const float Deg = 180f / MathF.PI;
+        var pitch = MathF.Atan2(x.Z, x.X) * Deg;
+        var yaw = MathF.Asin(Math.Clamp(x.Y, -1f, 1f)) * Deg;
+        var rollRad = MathF.Atan2(-z.Y, y.Y);
+        var roll = rollRad * Deg;
+        // Level pure side-cant hip rolls (e.g. Trencher -13.5°, Auger -10°) without touching pitched launchers/tilted frames.
+        if (MathF.Abs(pitch) < 5f && MathF.Abs(yaw) < 5f && MathF.Abs(roll) > 2f && MathF.Abs(roll) < 30f)
+        {
+            var levelQ = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -rollRad);
+            return (Vector3.Transform(pose.P, levelQ), Quaternion.Normalize(levelQ * pose.Q));
+        }
+        return pose;
     }
 
     internal static (Vector3 Pos, Vector3 Ang) SolveCwSightFromPoses((Vector3 P, Quaternion Q) hip, (Vector3 P, Quaternion Q) ads)
@@ -923,9 +943,12 @@ public static partial class QcProjectGenerator
                 var adsReticle = adsMount.P + Vector3.Transform(reticleLocal, adsMount.Q);
                 eyeDist = isVmhPart ? adsReticle.X * 0.74f : (isMagnified ? adsReticle.X * 0.71f : adsReticle.X);
             }
+            if (part.LensRadius is > 0.05f and var lensR && part.Class.Contains("scope", StringComparison.OrdinalIgnoreCase))
+                eyeDist = MathF.Max(eyeDist, lensR * 9.2f);
             var targetReticle = new Vector3(eyeDist, 0, 0);
             var fallbackAdsQ = File.Exists(adsSmd) && BoneInView(adsSmd, part.Mount) is { } baseAdsMount ? baseAdsMount.Q : Quaternion.Identity;
-            var targetQ = opticAdsSmd is not null && BoneInView(opticAdsSmd, part.Mount) is { } am ? am.Q : fallbackAdsQ;
+            var rawTargetQ = opticAdsSmd is not null && BoneInView(opticAdsSmd, part.Mount) is { } am ? am.Q : fallbackAdsQ;
+            var targetQ = LevelResidualRoll((Vector3.Zero, rawTargetQ)).Q;
             result[part.AimKey] = SolveCwSightFromPoses((reticleInView, mountPose.Q), (targetReticle, targetQ));
         }
         return result;

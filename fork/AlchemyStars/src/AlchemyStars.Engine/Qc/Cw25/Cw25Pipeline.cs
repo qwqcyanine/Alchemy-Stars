@@ -324,11 +324,13 @@ public static partial class QcProjectGenerator
 
         var traits = Cw25Traits.Resolve(codStats, weaponName, "");
         var isSniperClass = traits.IsSniper || string.Equals(codStats?.WeapClass, "sniper", StringComparison.OrdinalIgnoreCase);
-        var ironReticle = (Directory.Exists(Path.Combine(output, "materials"))
-            && Directory.EnumerateFiles(Path.Combine(output, "materials"), "*.vmt", SearchOption.AllDirectories)
-                .Select(Path.GetFileNameWithoutExtension)
-                .Any(name => name is not null && ((BuiltInHoloGlass().IsMatch(name) && !name.Contains("scope", StringComparison.OrdinalIgnoreCase)) || (!isSniperClass && name.Contains("scope_glass", StringComparison.OrdinalIgnoreCase)))))
-            || (!isSniperClass && bones.Contains("tag_reticle_invis"));
+        var ironReticle = traits.Profile?.IronReticle == true
+            || (Directory.Exists(Path.Combine(output, "materials"))
+                && Directory.EnumerateFiles(Path.Combine(output, "materials"), "*.vmt", SearchOption.AllDirectories)
+                    .Select(Path.GetFileNameWithoutExtension)
+                    .Any(name => name is not null
+                        && ((BuiltInHoloGlass().IsMatch(name) && !name.Contains("scope", StringComparison.OrdinalIgnoreCase))
+                            || (!isSniperClass && name.Contains("scope_glass", StringComparison.OrdinalIgnoreCase)))));
         if (ironReticle) notes.Add("CW 2.5: built-in holo iron sight, drawing the IW7 reflex dot");
 
         var integratedM203 = (codStats?.Attachments?.Contains("glarclassic", StringComparer.OrdinalIgnoreCase) == true
@@ -431,7 +433,8 @@ public static partial class QcProjectGenerator
             IntegratedM203: integratedM203,
             M203Sight: m203Sight,
             Akimbo: akimbo,
-            AltSight: altSight));
+            AltSight: altSight,
+            Author: request.Author.Trim()));
 
         return new QcProjectResult(
             ViewModelQc: viewQc,

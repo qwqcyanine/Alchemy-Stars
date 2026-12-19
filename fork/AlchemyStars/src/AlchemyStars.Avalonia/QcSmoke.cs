@@ -614,7 +614,7 @@ internal static class QcSmoke
         Cast.NET.CastWriter.Save(path, root);
     }
 
-    internal static int RunLegacyTurnkeySmoke(string weaponArg, string? customAddonDir = null, bool compile = true, bool forceReExtract = false)
+    internal static int RunLegacyTurnkeySmoke(string weaponArg, string? customAddonDir = null, bool compile = true, bool forceReExtract = false, string author = "")
     {
         var env = LegacyCodTurnkeyService.DetectEnvironment();
         var targetAddon = string.IsNullOrWhiteSpace(customAddonDir)
@@ -647,7 +647,8 @@ internal static class QcSmoke
                 surfaceGgx: false,
                 materialMaxSize: 1024,
                 log: line => Console.WriteLine(line),
-                deployWithoutCompile: !compile && !useTemp).GetAwaiter().GetResult();
+                deployWithoutCompile: !compile && !useTemp,
+                author: author).GetAwaiter().GetResult();
 
             if (!compile)
             {

@@ -41,12 +41,18 @@ public static partial class QcProjectGenerator
                 string mount = "", aimKey = "";
                 System.Numerics.Vector3? reticle = null, backupPos = null;
                 float backupRoll = 0f;
-                foreach (var line in File.ReadLines(file).Take(6))
+                float? lensRadius = null;
+                foreach (var line in File.ReadLines(file).Take(8))
                 {
                     if (line.StartsWith("-- mount:", StringComparison.Ordinal))
                         mount = line["-- mount:".Length..].Trim();
                     else if (line.StartsWith("-- aimkey:", StringComparison.Ordinal))
                         aimKey = line["-- aimkey:".Length..].Trim();
+                    else if (line.StartsWith("-- lensradius:", StringComparison.Ordinal))
+                    {
+                        if (float.TryParse(line["-- lensradius:".Length..].Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var lr))
+                            lensRadius = lr;
+                    }
                     else if (line.StartsWith("-- reticle:", StringComparison.Ordinal))
                     {
                         var coords = line["-- reticle:".Length..].Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -72,7 +78,7 @@ public static partial class QcProjectGenerator
                 }
                 if (AttachmentCategory(mount) is not { } category) continue;
                 var className = Path.GetFileNameWithoutExtension(file);
-                parts.Add(new(category, className, mount, reticle, aimKey.Length > 0 ? aimKey : Cw25AimKey(className), backupPos, backupRoll));
+                parts.Add(new(category, className, mount, reticle, aimKey.Length > 0 ? aimKey : Cw25AimKey(className), backupPos, backupRoll, lensRadius));
             }
         }
         return parts.DistinctBy(part => part.Class).OrderBy(part => part.Class, StringComparer.Ordinal).ToList();

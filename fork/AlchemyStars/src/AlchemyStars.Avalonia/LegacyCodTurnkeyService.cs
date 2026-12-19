@@ -410,7 +410,8 @@ internal static partial class LegacyCodTurnkeyService
         int materialMaxSize,
         Action<string> log,
         CancellationToken ct = default,
-        bool deployWithoutCompile = false)
+        bool deployWithoutCompile = false,
+        string author = "")
     {
         if (selected.Count == 0)
             throw new InvalidOperationException("请先在列表中勾选至少一把要生成的武器。");
@@ -505,7 +506,7 @@ internal static partial class LegacyCodTurnkeyService
                 var packReq = new MwAttachmentPackRequest(attCasts, reticlesDir, packOut, materialMaxSize, statsDir, iconsDir,
                     Target: QcTarget.Cw25, SurfaceGgx: surfaceGgx);
                 var packRes = await Task.Run(() => QcProjectGenerator.GenerateAttachmentPack(packReq), ct);
-                File.WriteAllLines(Path.Combine(packOut, ".pack_inputs_v3.txt"), attCasts.OrderBy(p => p, StringComparer.OrdinalIgnoreCase));
+                File.WriteAllLines(Path.Combine(packOut, ".pack_inputs_v4.txt"), attCasts.OrderBy(p => p, StringComparer.OrdinalIgnoreCase));
                 log($"  -> 配件包 QC {packRes.Qcs.Count} 个，Lua {packRes.LuaFiles.Count} 个");
 
                 if (autoCompileToGmod)
@@ -565,7 +566,8 @@ internal static partial class LegacyCodTurnkeyService
                     SubCategory: entry.SubCategory,
                     Category: effectiveCategory,
                     Trivia: null,
-                    SurfaceGgx: surfaceGgx);
+                    SurfaceGgx: surfaceGgx,
+                    Author: author.Trim());
 
                 var qcRes = await Task.Run(() => QcProjectGenerator.Generate(req), ct);
                 log($"  -> 序列 {qcRes.Sequences.Count} 个，握把 IK 层 {qcRes.Layers.Count} 个"
@@ -611,7 +613,7 @@ internal static partial class LegacyCodTurnkeyService
 
     private static bool NeedsAttachmentPackRebuild(string[] attCasts, string packOut, string? addonDir)
     {
-        var stampFile = Path.Combine(packOut, ".pack_inputs_v3.txt");
+        var stampFile = Path.Combine(packOut, ".pack_inputs_v4.txt");
         var ordered = attCasts.OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray();
         if (!File.Exists(stampFile) || !File.ReadAllLines(stampFile).SequenceEqual(ordered, StringComparer.OrdinalIgnoreCase))
             return true;

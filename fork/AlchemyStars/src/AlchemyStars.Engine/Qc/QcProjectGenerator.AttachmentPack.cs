@@ -1397,10 +1397,17 @@ public static partial class QcProjectGenerator
         var isPhase = token.Contains("phase", StringComparison.OrdinalIgnoreCase) || token.Contains("pellet", StringComparison.OrdinalIgnoreCase);
         var isVr = token.Contains("vr_rifle_scope", StringComparison.OrdinalIgnoreCase);
         float fov = baseClass switch { "att_optic_10x" => 4f, "att_optic_4x" => 9f, "att_hybrid_3x" => 8.5f, "att_optic_2x" => 9.5f, _ => 9.5f };
+        var aimPosLocal = pip is { } pipVal ? pipVal.Center : eyeLocal;
         var sb = new StringBuilder();
         sb.AppendLine($"-- mount: {mount}")
-            .AppendLine($"-- reticle: {N(eyeLocal.X)} {N(eyeLocal.Y)} {N(eyeLocal.Z)}")
+            .AppendLine($"-- reticle: {N(aimPosLocal.X)} {N(aimPosLocal.Y)} {N(aimPosLocal.Z)}")
             .AppendLine($"-- aimkey: {aimKey}");
+        if (pip is { } pipForRadius)
+        {
+            var lensRadius = MathF.Max(MathF.Abs(pipForRadius.UAxis.Y), MathF.Abs(pipForRadius.VAxis.Z));
+            if (lensRadius > 0.05f)
+                sb.AppendLine($"-- lensradius: {N(lensRadius)}");
+        }
         if (backup is { } bk)
             sb.AppendLine($"-- backup: {N(bk.Pos.X)} {N(bk.Pos.Y)} {N(bk.Pos.Z)} {N(bk.RollDeg)}");
         sb.AppendLine("local att = {}")

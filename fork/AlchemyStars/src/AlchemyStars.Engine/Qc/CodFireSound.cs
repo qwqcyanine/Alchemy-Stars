@@ -39,21 +39,30 @@ public static partial class CodFireSound
         if (shots.Length == 0) return new(null, null, null, null, null, [$"no wpn_{codToken}_fire_plr_shot in the sndbanks/csv alias tables: fire sound stays Weapon_SMG1.Single"]);
         log.Add($"fire layers: shot {shots.Length}, mech {mech.Length}, mech_ads {mechAds.Length}, transient {transient.Length}, sup_shot {suppressed.Length}, atmo_ext {tails.Length}");
 
+        var isMiniLmg = weaponName.Contains("minilmg", StringComparison.OrdinalIgnoreCase)
+            || codToken.Contains("minilmg", StringComparison.OrdinalIgnoreCase);
+        var lfePath = isMiniLmg && Directory.Exists(soundDirectory)
+            ? Directory.EnumerateFiles(soundDirectory, "jackal_minigun_fire_lfe.wav", SearchOption.AllDirectories).FirstOrDefault()
+            : null;
+        var mechRelDb = isMiniLmg ? -4.0 : MechRelDb;
+        var transientRelDb = isMiniLmg ? -2.5 : TransientRelDb;
+
         var target = Path.Combine(output, "sound", "weapons", weaponName);
         Directory.CreateDirectory(target);
         double fireRms = 0;
-        string? Write(string name, string[] main, string[] mechanism, string[] head)
+        string? Write(string name, string[] main, string[] mechanism, string[] head, string? extraLfe = null)
         {
             if (main.Length == 0) return null;
             var paths = new List<string>();
             for (var index = 0; index < main.Length; index++)
             {
                 // Variant i takes mech i (CoD rolls each alias independently; pairing keeps every file used).
-                var layers = new List<(string File, double RelDb)> { (main[index], 0) };
-                if (mechanism.Length > 0) layers.Add((mechanism[index % mechanism.Length], MechRelDb));
-                if (head.Length > 0) layers.Add((head[index % head.Length], TransientRelDb));
+                var layers = new List<(string File, double RelDb, int MaxMs, int FadeStartMs)> { (main[index], 0, 0, 0) };
+                if (mechanism.Length > 0) layers.Add((mechanism[index % mechanism.Length], mechRelDb, 0, 0));
+                if (head.Length > 0) layers.Add((head[index % head.Length], transientRelDb, 0, 0));
+                if (extraLfe is not null) layers.Add((extraLfe, -5.5, 220, 25));
                 var file = $"{name}_{index + 1:00}.wav";
-                var (mix, mixRate) = Mix(layers);
+                var (mix, mixRate) = Mix(layers, softClipPunch: isMiniLmg && extraLfe is not null);
                 if (fireRms == 0) fireRms = EarlyRms(mix, mixRate);
                 File.WriteAllBytes(Path.Combine(target, file), Wav(mixRate == 44100 ? mix : Resample(mix, mixRate)));
                 paths.Add($"weapons/{weaponName}/{file}");
@@ -61,15 +70,15 @@ public static partial class CodFireSound
             return paths.Count == 0 ? null : $"{weaponName}.{name}";
         }
         var set = new CodFireSet(
-            Write("fire", shots, mech, transient),
-            Write("fire_ads", shots, mechAds.Length > 0 ? mechAds : mech, transient),
+            Write("fire", shots, mech, transient, lfePath),
+            Write("fire_ads", shots, mechAds.Length > 0 ? mechAds : mech, transient, lfePath),
             // The transient is the unsuppressed muzzle crack, so the suppressed shots skip it.
             Write("fire_sup", suppressed, mech, []),
             Write("fire_sup_ads", suppressed, mechAds.Length > 0 ? mechAds : mech, []),
             WriteTail(target, weaponName, tails, fireRms * Math.Pow(10, TailRelDb / 20)),
             log);
         if (set.Suppressed is null) log.Add("no wpn_*_sup_plr_shot_NN.wav: suppressed barrels keep the normal fire sound");
-        WriteScript(script, weaponName, set, target, cw25);
+        WriteScript(script, weaponName, set, target, cw25, isMiniLmg);
         return set;
     }
 
@@ -103,7 +112,7 @@ public static partial class CodFireSound
         files.Where(file => LayerName().Match(Path.GetFileName(file)) is { Success: true } match && match.Groups[1].Value == layer)
             .Order(StringComparer.OrdinalIgnoreCase).ToArray();
 
-    private static void WriteScript(string script, string weaponName, CodFireSet set, string target, bool cw25)
+    private static void WriteScript(string script, string weaponName, CodFireSet set, string target, bool cw25, bool heavyMinigun = false)
     {
         var lua = new StringBuilder("\n-- Fire: pre-mixed player shots (shot + mech + transient)\n");
         foreach (var alias in new[] { set.Fire, set.FireAds, set.Suppressed, set.SuppressedAds, set.Tail }.OfType<string>())
@@ -114,10 +123,13 @@ public static partial class CodFireSound
             if (cw25)
             {
                 var suppressed = alias == set.Suppressed || alias == set.SuppressedAds;
+                var level = suppressed ? 90 : (heavyMinigun ? 125 : 115);
+                var pitchLo = !suppressed && heavyMinigun ? 93 : 95;
+                var pitchHi = !suppressed && heavyMinigun ? 101 : 105;
                 var soundExpr = paths.Length == 1
                     ? $"\"{paths[0]}\""
                     : "{\n" + string.Join(",\n", paths.Select(path => $"    \"{path}\"")) + "\n}";
-                lua.AppendLine().AppendLine($"CustomizableWeaponry:addFireSound(\"{alias}\", {soundExpr}, 1, {(suppressed ? 90 : 115)}, CHAN_WEAPON, 95, 105)");
+                lua.AppendLine().AppendLine($"CustomizableWeaponry:addFireSound(\"{alias}\", {soundExpr}, 1, {level}, CHAN_WEAPON, {pitchLo}, {pitchHi})");
                 continue;
             }
             // MW Base official fire aliases: CHAN_WEAPON + 1, level 140, slight pitch spread (mw_sounds_ar_akilo47.lua).
@@ -291,11 +303,40 @@ public static partial class CodFireSound
 
     /// <summary>
     /// Sum of the layers at the primary layer's sample rate, each scaled to RelDb below the first layer's early RMS.
+    /// Optional MaxMs/FadeStartMs trims long sustained beds (e.g. minigun LFE) into a punchy one-shot envelope.
     /// </summary>
-    private static (float[] Samples, int SampleRate) Mix(IReadOnlyList<(string File, double RelDb)> layers)
+    private static (float[] Samples, int SampleRate) Mix(IReadOnlyList<(string File, double RelDb, int MaxMs, int FadeStartMs)> layers, bool softClipPunch = false)
     {
-        var buffers = layers.Select(layer => (Data: ReadStereo(layer.File), layer.RelDb)).ToArray();
-        var mixRate = buffers[0].Data.Rate;
+        var primary = ReadStereo(layers[0].File);
+        var mixRate = primary.Rate;
+        var buffers = layers.Select((layer, idx) =>
+        {
+            var data = idx == 0 ? primary : ReadStereo(layer.File);
+            var samples = data.Samples;
+            var rate = data.Rate;
+            if (rate != mixRate && rate == Rate && mixRate == 44100)
+            {
+                samples = Resample(samples, rate);
+                rate = 44100;
+            }
+            if (layer.MaxMs > 0)
+            {
+                var maxLen = Math.Min(samples.Length, rate * layer.MaxMs / 1000 * 2);
+                var fadeStart = Math.Clamp(rate * layer.FadeStartMs / 1000 * 2, 0, maxLen);
+                var trimmed = new float[maxLen];
+                Array.Copy(samples, trimmed, maxLen);
+                var fadeSpan = Math.Max(2, maxLen - fadeStart);
+                for (var i = fadeStart; i < maxLen; i += 2)
+                {
+                    var env = 1f - (float)(i - fadeStart) / fadeSpan;
+                    trimmed[i] *= env;
+                    if (i + 1 < maxLen) trimmed[i + 1] *= env;
+                }
+                samples = trimmed;
+            }
+            return (Data: (Samples: samples, Rate: rate), layer.RelDb);
+        }).ToArray();
+
         var reference = EarlyRms(buffers[0].Data.Samples, mixRate);
         var mix = new float[buffers.Max(buffer => buffer.Data.Samples.Length)];
         foreach (var (data, relDb) in buffers)
@@ -308,6 +349,14 @@ public static partial class CodFireSound
         var peak = buffers[0].Data.Samples.Max(MathF.Abs);
         if (peak <= 0) return (mix, mixRate);
         var ceiling = (float)Math.Pow(10, PeakDbfs / 20);
+        if (softClipPunch)
+        {
+            var drive = 1.45f * ceiling / MathF.Max(peak, 0.01f);
+            var normTanh = MathF.Tanh(1.45f);
+            for (var i = 0; i < mix.Length; i++)
+                mix[i] = ceiling * (MathF.Tanh(mix[i] * drive) / normTanh);
+            return (mix, mixRate);
+        }
         var scale = ceiling / peak;
         // Linked-stereo limiter: instant attack, 40 ms release.
         var release = (float)Math.Exp(-1 / (mixRate * 0.040));

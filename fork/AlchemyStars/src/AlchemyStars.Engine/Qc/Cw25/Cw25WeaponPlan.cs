@@ -10,7 +10,8 @@ public sealed record Cw25PackPart(
     Vector3? ReticleLocal = null,
     string? AimKey = null,
     Vector3? BackupReticleLocal = null,
-    float BackupRollDeg = 0f);
+    float BackupRollDeg = 0f,
+    float? LensRadius = null);
 
 /// <summary>Input specification passed to the CW 2.5 planner and Lua emitter.</summary>
 public sealed record Cw25Weapon(
@@ -54,7 +55,8 @@ public sealed record Cw25Weapon(
     bool IntegratedM203 = false,
     (Vector3 Pos, Vector3 Ang)? M203Sight = null,
     Cw25AkimboSpec? Akimbo = null,
-    (Vector3 Pos, Vector3 Ang)? AltSight = null);
+    (Vector3 Pos, Vector3 Ang)? AltSight = null,
+    string Author = "");
 
 internal sealed record Cw25RechamberPlan(string Sequence, float Delay, float Rate);
 
@@ -100,6 +102,10 @@ internal sealed record Cw25WeaponPlan(
     string PrintName,
     string Category,
     string SubCategory,
+    string Author,
+    int Slot,
+    int SightBgOff,
+    string? RotaryBarrelBone,
     string Instructions,
     string Ammo,
     Cw25Traits Traits,

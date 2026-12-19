@@ -10,8 +10,8 @@ namespace AlchemyStars.Cw25Regression;
 internal static class AdditionalChecks
 {
     // Bump both whenever Qc/Cw25/Lua/cw_cod_runtime.lua is modified!
-    private const int ExpectedRuntimeVersion = 4;
-    private const string ExpectedRuntimeSha256 = "be5171a5231952d3c32bf5fdc5ddeac1906df407bd28146c09e81eeb4a0fe550";
+    private const int ExpectedRuntimeVersion = 5;
+    private const string ExpectedRuntimeSha256 = "47dac704d005094d236762de5b6d2af9cccdad1dc4c54626ed8746be7779268d";
 
     public static void RunAll(
         Action<string, Action> run,
@@ -46,11 +46,16 @@ internal static class AdditionalChecks
                 "cw_cod_runtime.lua must use CurTime() state machines instead of timer.Simple");
             check(!Cw25Runtime.Source.Contains("self.BaseClass", StringComparison.Ordinal),
                 "cw_cod_runtime.lua must not invoke self.BaseClass (causes infinite tail-call recursion under 2-level SWEP inheritance)");
+            check(!Cw25Runtime.Source.Contains("HUDPaint", StringComparison.Ordinal),
+                "cw_cod_runtime.lua must draw HUD overlays inside SWEP:DrawHUD, not a detached global HUDPaint hook");
+            check(!Cw25Runtime.Source.Contains("CodIW7SpawnProjectile", StringComparison.Ordinal)
+                && !Cw25Runtime.Source.Contains("CodIW7UpdateViewModelBones", StringComparison.Ordinal),
+                "cw_cod_runtime.lua must keep helper APIs inside CodCw25Runtime namespace instead of polluting _G");
             check(Cw25Runtime.BaseSwepShell.Contains("SWEP.Base = \"cw_base\"", StringComparison.Ordinal),
                 "weapon_cw_cod_base shell must inherit from cw_base");
         });
 
-        run("runtime gmod 2-level TableInherit: zero infinite recursion across all 15 overridden methods", () =>
+        run("runtime gmod 2-level TableInherit: zero infinite recursion across all 16 overridden methods", () =>
         {
             var script = new Script(CoreModules.Basic | CoreModules.Table | CoreModules.TableIterators | CoreModules.String | CoreModules.Math);
             script.DoString("""
@@ -164,7 +169,7 @@ internal static class AdditionalChecks
                 local methods = {
                     "CalculateEffectiveRange", "CreateMuzzle", "Deploy", "PrimaryAttack", "SecondaryAttack",
                     "Reload", "beginReload", "finishReload", "FireBullet", "enableM203", "disableM203",
-                    "fireM203", "reloadM203", "isReloadingM203", "IndividualThink"
+                    "fireM203", "reloadM203", "isReloadingM203", "IndividualThink", "DrawHUD"
                 }
                 local cwBase = {
                     Initialize = function() end
@@ -223,6 +228,7 @@ internal static class AdditionalChecks
                 wep:reloadM203()
                 wep:isReloadingM203()
                 wep:IndividualThink()
+                wep:DrawHUD()
                 """);
 
             var calls = script.Globals.Get("CALLS").Table;
@@ -230,7 +236,7 @@ internal static class AdditionalChecks
             [
                 "CalculateEffectiveRange", "CreateMuzzle", "Deploy", "PrimaryAttack", "SecondaryAttack",
                 "Reload", "beginReload", "finishReload", "FireBullet", "enableM203", "disableM203",
-                "fireM203", "reloadM203", "isReloadingM203", "IndividualThink"
+                "fireM203", "reloadM203", "isReloadingM203", "IndividualThink", "DrawHUD"
             ];
             foreach (var m in allMethods)
             {
@@ -456,6 +462,228 @@ internal static class AdditionalChecks
                 "DCM-8 (iw7_sdfshotty) profile must resolve as energy even without AllowedViewModels");
             check(Cw25Traits.IsEnergyWeapon(null, Iw7WeaponProfiles.Resolve(null, "iw7_sonic")),
                 "Banshee (iw7_sonic) profile must resolve as energy even without stats");
+        });
+
+        run("runtime v5 behavior: akimbo ammo exploit, semi-auto RMB, muzzle switch, from_akimbo anim, rotary barrel & OSA sightBgOff", () =>
+        {
+            var script = new Script(CoreModules.Basic | CoreModules.Table | CoreModules.TableIterators | CoreModules.String | CoreModules.Math);
+            script.DoString("""
+                AddCSLuaFile = function() end
+                CLIENT = true
+                SERVER = true
+                CW_IDLE = 0
+                CW_AIMING = 1
+                CW_CUSTOMIZE = 2
+                CW_SPRINT = 5
+                CW_HOLSTER_START = 3
+                CW_HOLSTER_END = 4
+                CW_ACTION = 6
+                IN_USE = 32
+                IN_ATTACK2 = 2048
+                DMG_BULLET = 2
+                TRACER_LINE_AND_WHIZ = 4
+                game = { AddAmmoType = function() end, SinglePlayer = function() return false end }
+                language = { Add = function() end }
+                Material = function() return {} end
+                hook = { Add = function() end, Run = function() end }
+                effects = { Register = function() end }
+                scripted_ents = { Register = function() end }
+                engine = { TickInterval = function() return 0.015 end }
+                NOW = 10
+                CurTime = function() return NOW end
+                UnPredictedCurTime = function() return NOW end
+                RealTime = function() return NOW end
+                FrameTime = function() return 0.05 end
+                IsValid = function(x) return x ~= nil and x ~= false end
+                IsEntity = function() return false end
+                istable = function(x) return type(x) == "table" end
+                isstring = function(x) return type(x) == "string" end
+                Vector = function(x, y, z) return { x = x or 0, y = y or 0, z = z or 0 } end
+                Angle = function(p, y, r) return { p = p or 0, y = y or 0, r = r or 0 } end
+                Color = function(r, g, b, a) return { r = r, g = g, b = b, a = a } end
+                bit = { band = function() return 0 end, bor = function() return 0 end }
+                math.Clamp = function(v, lo, hi) if v < lo then return lo elseif v > hi then return hi else return v end end
+                math.Round = function(v) return math.floor(v + 0.5) end
+                math.Approach = function(cur, target, inc)
+                    if cur < target then return math.min(cur + inc, target) end
+                    return math.max(cur - inc, target)
+                end
+                Lerp = function(t, a, b) return a + (b - a) * t end
+                table.Copy = function(t)
+                    local out = {}
+                    for k, v in pairs(t) do
+                        if type(v) == "table" then out[k] = table.Copy(v) else out[k] = v end
+                    end
+                    return out
+                end
+                baseclass = { Get = function() return { Deploy = function() return true end, FireBullet = function() end, IndividualThink = function() end } end }
+                weapons = { GetStored = function() return nil end }
+                CustomizableWeaponry = { registeredAttachmentsSKey = { att_cod_elo = { isSight = true } } }
+                """);
+            script.DoString(Cw25Runtime.Source, null, Cw25Runtime.FileName);
+            var testBody = """
+                local base = {}
+                CodCw25Runtime.ApplyBaseSwep(base)
+
+                local function makeVm()
+                    return {
+                        _bg = {},
+                        _ang = nil,
+                        SetModel = function() end,
+                        GetModel = function() return "models/test.mdl" end,
+                        InvalidateBoneCache = function() end,
+                        SetupBones = function() end,
+                        LookupBone = function(_, name) return name == "j_barrel" and 7 or nil end,
+                        GetBoneCount = function() return 0 end,
+                        GetBoneParent = function() return -1 end,
+                        GetBoneName = function() return "" end,
+                        ManipulateBoneScale = function() end,
+                        GetBodygroup = function(self, i) return self._bg[i] or 0 end,
+                        SetBodygroup = function(self, i, v) self._bg[i] = v end,
+                        ManipulateBoneAngles = function(self, id, ang) self._ang = { id = id, ang = ang } end,
+                        GetSequence = function() return 0 end,
+                        GetSequenceName = function() return "idle" end,
+                        GetCycle = function() return 0 end,
+                    }
+                end
+
+                local owner = {
+                    GetAmmoCount = function() return 999 end,
+                    RemoveAmmo = function() error("must not refill clip from reserve on enableCodAkimbo") end,
+                    GiveAmmo = function() end,
+                    KeyDown = function() return false end,
+                }
+
+                -- 1) Semi-auto akimbo: no refill, Secondary.Automatic == false, muzzle_l/muzzle_r switch & restore
+                local semi = table.Copy(base)
+                semi.Primary = { ClipSize = 12, ClipSize_Orig = 12, Automatic = false, Ammo = "Pistol" }
+                semi.Secondary = { Automatic = false }
+                semi.Animations = { idle = "idle" }
+                semi.CodFeatures = { akimbo = { vm = "models/ak.mdl", mode = "shoot", reloadTime = 1, reloadHalt = 1.5, fireDelay = 0.1 }, baseAnims = { idle = "idle" } }
+                semi._clip = 4
+                semi.MuzzleAttachmentName = "muzzle"
+                semi.CW_VM = makeVm()
+                semi.CodRuntimeVersion = 5
+                semi.GetClass = function() return "cw_iw7_test" end
+                semi.GetOwner = function() return owner end
+                semi.Clip1 = function(self) return self._clip end
+                semi.TakePrimaryAmmo = function(self, n) self._clip = self._clip - n end
+                semi.SetClip1 = function(self, n) self._clip = n end
+                semi.SetHoldType = function() end
+                semi.SetNextPrimaryFire = function() end
+                semi.SetNextSecondaryFire = function() end
+                semi.playAnim = function() end
+                semi.sendWeaponAnim = function() end
+                semi.filterPrediction = function() return false end
+                semi.isReloading = function() return false end
+
+                semi:enableCodAkimbo(false)
+                assert(semi:Clip1() == 4, "enableCodAkimbo must not refill clip from reserve")
+                assert(semi.Secondary.Automatic == false, "semi-auto pistol akimbo must keep Secondary.Automatic == false")
+                semi:codAkimboShoot("l")
+                assert(semi.MuzzleAttachmentName == "muzzle_l", "left akimbo shot must set muzzle_l")
+                semi:codAkimboShoot("r")
+                assert(semi.MuzzleAttachmentName == "muzzle_r", "right akimbo shot must set muzzle_r")
+                semi:disableCodAkimbo("idle")
+                assert(semi.MuzzleAttachmentName == "muzzle", "disableCodAkimbo must restore muzzle")
+
+                -- 2) Full-auto akimbo keeps Secondary.Automatic == true
+                local autoGun = table.Copy(semi)
+                autoGun.Primary = { ClipSize = 30, ClipSize_Orig = 30, Automatic = true, Ammo = "SMG1" }
+                autoGun:enableCodAkimbo(false)
+                assert(autoGun.Secondary.Automatic == true, "full-auto akimbo must keep Secondary.Automatic == true")
+
+                -- 3) from_akimbo transition passes "idle" (no double combine animation)
+                local played = {}
+                local rvn = table.Copy(semi)
+                rvn.CodAkimbo = true
+                rvn.CodFeatures = {
+                    akimbo = { vm = "models/ak.mdl", mode = "melee", hasSwitch = true, switchDur = 0.5 },
+                    altMode = { kind = "akimbo_melee", fromSeq = "mode_from_alt" },
+                    baseAnims = { idle = "idle" },
+                }
+                rvn.playAnim = function(_, k) played[#played + 1] = k end
+                rvn.sendWeaponAnim = function(_, k) played[#played + 1] = k end
+                rvn._codModeSwitchTarget = "from_akimbo"
+                rvn._codModeSwitchEnd = 9
+                rvn:IndividualThink()
+                assert(played[1] == "idle", "from_akimbo completion must pass 'idle', got " .. tostring(played[1]))
+
+                -- 4) OSA sightBgOff = 2 & Auger rotaryBarrel spin
+                local osa = table.Copy(semi)
+                osa.CodAkimbo = false
+                osa.CW_VM = makeVm()
+                osa.ActiveAttachments = { att_cod_elo = true }
+                osa.CodFeatures = { sightBg = 1, sightBgOff = 2, rotaryBarrel = { bone = "j_barrel", maxSpeed = 1080, decay = 2.4 }, baseAnims = { idle = "idle" } }
+                osa:FireBullet(30, 0.01, 0, 1)
+                osa:IndividualThink()
+                assert(osa.CW_VM:GetBodygroup(1) == 2, "OSA sightBgOff=2 must set bodygroup 1 to 2")
+                assert(osa.CW_VM._ang and osa.CW_VM._ang.id == 7 and osa.CW_VM._ang.ang.r > 10, "rotaryBarrel must spin j_barrel roll angle")
+                """;
+            try
+            {
+                script.DoString(testBody, null, "v5_behavior");
+            }
+            catch (InterpreterException ex)
+            {
+                throw new InvalidOperationException(ex.DecoratedMessage ?? ex.Message, ex);
+            }
+        });
+
+        run("planner v5 features: custom Author, SWEP.Slot mapping, OSA sightBgOff, ShellPosOffset=0, and Trencher roll leveling", () =>
+        {
+            var seqs = new Dictionary<string, (int Frames, int? MagFrame, string Body)>(StringComparer.Ordinal)
+            {
+                ["idle"] = (60, null, ""),
+                ["fire"] = (10, null, ""),
+                ["reload"] = (60, 38, ""),
+                ["draw"] = (20, null, ""),
+            };
+            Cw25Weapon MakeWep(string name, string subCat, string author = "", int? sightBg = null) =>
+                new(name, "models/v.mdl", "models/w.mdl", true, [], seqs, SubCategory: subCat, SightBodygroupIndex: sightBg, Author: author);
+
+            var defAuthor = Cw25Planner.Plan(MakeWep("iw7_m4", "Assault rifles"), null);
+            var customAuthor = Cw25Planner.Plan(MakeWep("iw7_m4", "Assault rifles", author: "Custom Team"), null);
+            check(defAuthor.Author == "Alchemy Stars", $"Expected default author 'Alchemy Stars', got '{defAuthor.Author}'");
+            check(customAuthor.Author == "Custom Team", $"Expected custom author 'Custom Team', got '{customAuthor.Author}'");
+
+            check(Cw25Planner.Plan(MakeWep("iw7_emc", "Pistols"), null).Slot == 1, "Pistols must map to Slot 1");
+            check(Cw25Planner.Plan(MakeWep("iw7_mp28", "Submachine guns"), null).Slot == 2, "SMGs must map to Slot 2 (HUD Slot 3)");
+            check(Cw25Planner.Plan(MakeWep("iw7_m4", "Assault rifles"), null).Slot == 3, "ARs must map to Slot 3 (HUD Slot 4)");
+            check(Cw25Planner.Plan(MakeWep("iw7_rvn", "Assault rifles"), null).Slot == 3, "R-VN must map to Slot 3 (HUD Slot 4)");
+            check(Cw25Planner.Plan(MakeWep("iw7_spasc", "Shotguns"), null).Slot == 3, "Shotguns must map to Slot 3 (HUD Slot 4)");
+            check(Cw25Planner.Plan(MakeWep("iw7_ba50cal", "Sniper rifles"), null).Slot == 3, "Snipers must map to Slot 3 (HUD Slot 4)");
+            check(Cw25Planner.Plan(MakeWep("iw7_minilmg", "Light machine guns"), null).Slot == 3, "LMGs must map to Slot 3 (HUD Slot 4)");
+            check(Cw25Planner.Plan(MakeWep("iw7_lockon", "Launchers"), null).Slot == 4, "Launchers must map to Slot 4 (HUD Slot 5)");
+
+            var osaPlan = Cw25Planner.Plan(MakeWep("iw7_arclassic", "Assault rifles", sightBg: 1), null);
+            check(osaPlan.SightBgOff == 2, $"OSA must use sightBgOff=2 (blank), got {osaPlan.SightBgOff}");
+            var augerPlan = Cw25Planner.Plan(MakeWep("iw7_minilmg", "Light machine guns"), null);
+            check(augerPlan.RotaryBarrelBone == "j_barrel", "Auger must declare rotaryBarrelBone 'j_barrel'");
+
+            var tmpOut = Path.Combine(Path.GetTempPath(), "Cw25EmitterV5_" + Guid.NewGuid().ToString("N")[..8]);
+            try
+            {
+                Cw25Lua.Write(tmpOut, MakeWep("iw7_arclassic", "Assault rifles", author: "MyMod", sightBg: 1));
+                var shared = File.ReadAllText(Path.Combine(tmpOut, "lua", "weapons", "cw_iw7_arclassic", "shared.lua"));
+                check(shared.Contains("SWEP.Author = \"MyMod\"", StringComparison.Ordinal), "shared.lua must emit custom SWEP.Author");
+                check(shared.Contains("SWEP.ShellPosOffset = {x = 0, y = 0, z = 0}", StringComparison.Ordinal), "shared.lua must emit zero ShellPosOffset");
+                check(shared.Contains("SWEP.SightBGs = {main = 1, regular = 0, none = 2}", StringComparison.Ordinal), "OSA shared.lua must emit none = 2");
+                check(shared.Contains("sightBgOff = 2", StringComparison.Ordinal), "OSA shared.lua must emit sightBgOff = 2");
+            }
+            finally
+            {
+                try { Directory.Delete(tmpOut, recursive: true); } catch { }
+            }
+
+            // Trencher residual roll (-13.52°) levels to 0°; P-LAW tilted frame (+40.77°) stays untouched.
+            var trencherAds = (new Vector3(7f, 0f, 0f), Quaternion.CreateFromAxisAngle(Vector3.UnitX, -13.52f * MathF.PI / 180f));
+            var (_, trencherAng) = QcProjectGenerator.SolveCwSightFromPoses((Vector3.Zero, Quaternion.Identity), QcProjectGenerator.LevelResidualRoll(trencherAds));
+            check(MathF.Abs(trencherAng.Z) < 0.05f, $"Trencher leveled ADS roll must be ~0°, got {trencherAng.Z}");
+
+            var plawQ = Quaternion.CreateFromAxisAngle(Vector3.UnitX, 40.77f * MathF.PI / 180f);
+            var plawLeveled = QcProjectGenerator.LevelResidualRoll((new Vector3(7f, 0f, 0f), plawQ));
+            check(MathF.Abs(Quaternion.Dot(plawQ, plawLeveled.Q)) > 0.9999f, "P-LAW 40.77° tilt must not be altered by LevelResidualRoll");
         });
     }
 }

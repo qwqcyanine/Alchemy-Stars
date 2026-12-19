@@ -14,7 +14,7 @@ end
 
 SWEP.Base = "weapon_cw_cod_base"
 SWEP.PrintName = "OSA"
-SWEP.CodRuntimeVersion = 4
+SWEP.CodRuntimeVersion = 5
 if CLIENT and (not CodCw25Runtime or (CodCw25Runtime.Version or 0) < SWEP.CodRuntimeVersion) then
     MsgC(Color(255, 120, 60), "[CoD CW2.5] ", "OSA", " 需要运行时 v", SWEP.CodRuntimeVersion, "，当前 ", CodCw25Runtime and CodCw25Runtime.Version or "无", "\n")
 end
@@ -32,7 +32,7 @@ if CLIENT then
     SWEP.SnapToGrip = true
     SWEP.ShellScale = 0.7
     SWEP.ShellOffsetMul = 1
-    SWEP.ShellPosOffset = {x = -2, y = 0, z = -3}
+    SWEP.ShellPosOffset = {x = 0, y = 0, z = 0}
 
     SWEP.DrawTraditionalWorldModel = false
     SWEP.WM = "models/weapons/w_iw7_arclassic.mdl"
@@ -83,7 +83,7 @@ if CLIENT then
 end
 
 SWEP.LuaViewmodelRecoil = true
-SWEP.SightBGs = {main = 1, regular = 0, none = 1}
+SWEP.SightBGs = {main = 1, regular = 0, none = 2}
 SWEP.Attachments = {
     [1] = {header = "Sight", offset = {950, -600}, atts = {"att_cod_reflex_base", "att_cod_elosight", "att_cod_phasetracker", "att_cod_thermalhybrid", "att_cod_acogdigital_sniper", "att_cod_vmh_noalt"}},
     [2] = {header = "Muzzle", offset = {300, -600}, atts = {"att_cod_suppressor_4"}},
@@ -205,6 +205,7 @@ SWEP.SnapToIdlePostReload = false
 
 SWEP.CodFeatures = {
     sightBg = 1,
+    sightBgOff = 2,
     effectiveRange = {range = 999.998, fallOff = 0.367},
     ugbl = {
         att = "att_iw7_arclassic_ugbl",

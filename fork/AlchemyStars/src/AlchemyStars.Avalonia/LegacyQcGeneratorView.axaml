@@ -49,6 +49,12 @@
                   <TextBox Text="{Binding LegacyQcCategory}" PlaceholderText="{Binding LegacyQcCategoryPlaceholder}"
                            AutomationProperties.Name="{Binding LegacyQcCategoryLabel}" />
                 </StackPanel>
+
+                <StackPanel>
+                  <TextBlock Text="{Binding Text.LegacyQcAuthorLabel}" Classes="field-label" TextWrapping="Wrap" />
+                  <TextBox Text="{Binding LegacyQcAuthor}" PlaceholderText="Alchemy Stars"
+                           AutomationProperties.Name="{Binding Text.LegacyQcAuthorLabel}" />
+                </StackPanel>
               </StackPanel>
             </Border>
 
