@@ -10,13 +10,13 @@ namespace AlchemyStars.Engine;
 public static class Cw25Runtime
 {
     /// <summary>Increment whenever <c>Qc/Cw25/Lua/cw_cod_runtime.lua</c> changes (enforced by regression test).</summary>
-    public const int Version = 5;
+    public const int Version = 6;
 
     public const string BaseClassName = "weapon_cw_cod_base";
     public const string LegacyFileName = "cw_cod_iw7_common.lua";
     public const string LegacyIw7Prefix = "cw_cod_iw7_runtime_v";
     public const string FilePrefix = "cw_cod_runtime_v";
-    private const string VersionPlaceholder = "--[[CW25_RUNTIME_VERSION]]5";
+    private const string VersionPlaceholder = "--[[CW25_RUNTIME_VERSION]]6";
 
     public static string FileName => $"{FilePrefix}{Version:D3}.lua";
 

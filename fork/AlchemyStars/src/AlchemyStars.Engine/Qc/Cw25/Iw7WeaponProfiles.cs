@@ -115,9 +115,9 @@ internal static class Iw7WeaponProfiles
         // Assault Rifles (9)
         ["m4"]         = new("m4"),                                                                                                 // NV4
         ["sdfar"]      = new("sdfar",      Energy: true, Foregrip: "att_cod_sdfar_foregrip"),                                       // R3K
-        ["ar57"]       = new("ar57",       Ballistics: (715, 0.000048f), Foregrip: "att_cod_ar57_foregrip"),                        // KBAR-32
+        ["ar57"]       = new("ar57",       IronReticle: true, Ballistics: (715, 0.000048f), Foregrip: "att_cod_ar57_foregrip"),      // KBAR-32
         ["ake"]        = new("ake",        Energy: true),                                                                           // Volk
-        ["fmg"]        = new("fmg",        Energy: true, AltMode: Iw7AltModeKind.AkimboSplit),                                      // Type-2 (live AR <-> Akimbo SMGs)
+        ["fmg"]        = new("fmg",        Energy: true, IronReticle: true, AltMode: Iw7AltModeKind.AkimboSplit),                   // Type-2 (live AR <-> Akimbo SMGs)
         ["arclassic"]  = new("arclassic",  IntegratedGl: true, HideSightBlank: true),                                               // OSA (integrated M203 UGBL; folded sight blocks optics)
         ["vr"]         = new("vr",         Energy: true, FactoryScopeDefault: true, FactoryScope: "att_cod_vr_rifle_scope_mp"),     // X-Eon
         ["gauss"]      = new("gauss",      AdsCharge: true, Ballistics: (1520, 0.000006f)),                                         // G-Rail (ADS railgun auto-charge)

@@ -14,7 +14,7 @@ end
 
 SWEP.Base = "weapon_cw_cod_base"
 SWEP.PrintName = "M.2187"
-SWEP.CodRuntimeVersion = 5
+SWEP.CodRuntimeVersion = 6
 if CLIENT and (not CodCw25Runtime or (CodCw25Runtime.Version or 0) < SWEP.CodRuntimeVersion) then
     MsgC(Color(255, 120, 60), "[CoD CW2.5] ", "M.2187", " 需要运行时 v", SWEP.CodRuntimeVersion, "，当前 ", CodCw25Runtime and CodCw25Runtime.Version or "无", "\n")
 end

@@ -10,8 +10,8 @@ namespace AlchemyStars.Cw25Regression;
 internal static class AdditionalChecks
 {
     // Bump both whenever Qc/Cw25/Lua/cw_cod_runtime.lua is modified!
-    private const int ExpectedRuntimeVersion = 5;
-    private const string ExpectedRuntimeSha256 = "47dac704d005094d236762de5b6d2af9cccdad1dc4c54626ed8746be7779268d";
+    private const int ExpectedRuntimeVersion = 6;
+    private const string ExpectedRuntimeSha256 = "6f636a481fab3a58ba10215b1168202fb7f0ad457a4ada4a0620781f33751651";
 
     public static void RunAll(
         Action<string, Action> run,
@@ -55,7 +55,7 @@ internal static class AdditionalChecks
                 "weapon_cw_cod_base shell must inherit from cw_base");
         });
 
-        run("runtime gmod 2-level TableInherit: zero infinite recursion across all 16 overridden methods", () =>
+        run("runtime gmod 2-level TableInherit: zero infinite recursion across all 17 overridden methods", () =>
         {
             var script = new Script(CoreModules.Basic | CoreModules.Table | CoreModules.TableIterators | CoreModules.String | CoreModules.Math);
             script.DoString("""
@@ -67,6 +67,7 @@ internal static class AdditionalChecks
                 CW_CUSTOMIZE = 2
                 CW_HOLSTER_START = 3
                 CW_HOLSTER_END = 4
+                IN_ATTACK = 1
                 IN_USE = 32
                 IN_ATTACK2 = 2048
                 DMG_BULLET = 2
@@ -169,7 +170,7 @@ internal static class AdditionalChecks
                 local methods = {
                     "CalculateEffectiveRange", "CreateMuzzle", "Deploy", "PrimaryAttack", "SecondaryAttack",
                     "Reload", "beginReload", "finishReload", "FireBullet", "enableM203", "disableM203",
-                    "fireM203", "reloadM203", "isReloadingM203", "IndividualThink", "DrawHUD"
+                    "fireM203", "reloadM203", "isReloadingM203", "IndividualThink", "DrawHUD", "getMuzzlePosition"
                 }
                 local cwBase = {
                     Initialize = function() end
@@ -229,6 +230,7 @@ internal static class AdditionalChecks
                 wep:isReloadingM203()
                 wep:IndividualThink()
                 wep:DrawHUD()
+                wep:getMuzzlePosition()
                 """);
 
             var calls = script.Globals.Get("CALLS").Table;
@@ -236,7 +238,7 @@ internal static class AdditionalChecks
             [
                 "CalculateEffectiveRange", "CreateMuzzle", "Deploy", "PrimaryAttack", "SecondaryAttack",
                 "Reload", "beginReload", "finishReload", "FireBullet", "enableM203", "disableM203",
-                "fireM203", "reloadM203", "isReloadingM203", "IndividualThink", "DrawHUD"
+                "fireM203", "reloadM203", "isReloadingM203", "IndividualThink", "DrawHUD", "getMuzzlePosition"
             ];
             foreach (var m in allMethods)
             {
@@ -478,6 +480,7 @@ internal static class AdditionalChecks
                 CW_HOLSTER_START = 3
                 CW_HOLSTER_END = 4
                 CW_ACTION = 6
+                IN_ATTACK = 1
                 IN_USE = 32
                 IN_ATTACK2 = 2048
                 DMG_BULLET = 2
@@ -534,6 +537,17 @@ internal static class AdditionalChecks
                         InvalidateBoneCache = function() end,
                         SetupBones = function() end,
                         LookupBone = function(_, name) return name == "j_barrel" and 7 or nil end,
+                        LookupAttachment = function(_, name)
+                            if name == "muzzle" then return 1 end
+                            if name == "muzzle_l" then return 2 end
+                            if name == "muzzle_r" then return 3 end
+                            return 0
+                        end,
+                        GetAttachment = function(_, id)
+                            if id == 2 then return { name = "muzzle_l", Pos = Vector(-10, -5, 0) } end
+                            if id == 3 then return { name = "muzzle_r", Pos = Vector(10, 5, 0) } end
+                            return { name = "muzzle", Pos = Vector(0, 0, 0) }
+                        end,
                         GetBoneCount = function() return 0 end,
                         GetBoneParent = function() return -1 end,
                         GetBoneName = function() return "" end,
@@ -547,21 +561,26 @@ internal static class AdditionalChecks
                     }
                 end
 
+                local keysHeld = {}
                 local owner = {
                     GetAmmoCount = function() return 999 end,
                     RemoveAmmo = function() error("must not refill clip from reserve on enableCodAkimbo") end,
                     GiveAmmo = function() end,
-                    KeyDown = function() return false end,
+                    ShouldDrawLocalPlayer = function() return false end,
+                    KeyDown = function(_, k) return keysHeld[k] == true end,
                 }
 
-                -- 1) Semi-auto akimbo: no refill, Secondary.Automatic == false, muzzle_l/muzzle_r switch & restore
+                -- 1) Semi-auto akimbo: no refill, Secondary.Automatic == false, muzzle_l/muzzle_r switch & restore, trigger latch, SP animCallback muzzle sync
                 local semi = table.Copy(base)
                 semi.Primary = { ClipSize = 12, ClipSize_Orig = 12, Automatic = false, Ammo = "Pistol" }
                 semi.Secondary = { Automatic = false }
+                semi.FireMode = "semi"
+                semi.FireModes = { "semi" }
                 semi.Animations = { idle = "idle" }
                 semi.CodFeatures = { akimbo = { vm = "models/ak.mdl", mode = "shoot", reloadTime = 1, reloadHalt = 1.5, fireDelay = 0.1 }, baseAnims = { idle = "idle" } }
                 semi._clip = 4
                 semi.MuzzleAttachmentName = "muzzle"
+                semi.MuzzleAttachment = 1
                 semi.CW_VM = makeVm()
                 semi.CodRuntimeVersion = 5
                 semi.GetClass = function() return "cw_iw7_test" end
@@ -577,19 +596,42 @@ internal static class AdditionalChecks
                 semi.filterPrediction = function() return false end
                 semi.isReloading = function() return false end
 
+                semi:IndividualInitialize()
                 semi:enableCodAkimbo(false)
                 assert(semi:Clip1() == 4, "enableCodAkimbo must not refill clip from reserve")
                 assert(semi.Secondary.Automatic == false, "semi-auto pistol akimbo must keep Secondary.Automatic == false")
-                semi:codAkimboShoot("l")
-                assert(semi.MuzzleAttachmentName == "muzzle_l", "left akimbo shot must set muzzle_l")
+                assert(semi.Primary.Automatic == false, "semi-auto pistol akimbo must keep Primary.Automatic == false")
+
+                -- Trigger latch on RMB: holding IN_ATTACK2 fires only once until released
+                keysHeld[IN_ATTACK2] = true
                 semi:codAkimboShoot("r")
+                assert(semi:Clip1() == 3, "first RMB shot should consume 1 round")
                 assert(semi.MuzzleAttachmentName == "muzzle_r", "right akimbo shot must set muzzle_r")
+                semi:codAkimboShoot("r")
+                assert(semi:Clip1() == 3, "holding RMB on semi-auto akimbo must not auto-fire a second round")
+                keysHeld[IN_ATTACK2] = false
+                semi:IndividualThink()
+                semi:codAkimboShoot("r")
+                assert(semi:Clip1() == 2, "releasing RMB then pressing again must allow a second shot")
+
+                -- LMB + SP animCallback muzzle sync via getMuzzlePosition()
+                semi:codAkimboShoot("l")
+                assert(semi:Clip1() == 1, "first LMB shot should consume 1 round")
+                assert(semi.MuzzleAttachmentName == "muzzle_l", "left akimbo shot must set muzzle_l")
+                semi.animCallbacks["akimbo_fire_l"](semi)
+                local spMuzL = semi:getMuzzlePosition()
+                assert(spMuzL and spMuzL.name == "muzzle_l", "getMuzzlePosition must return muzzle_l after akimbo_fire_l callback")
+                semi.animCallbacks["akimbo_fire_r"](semi)
+                local spMuzR = semi:getMuzzlePosition()
+                assert(spMuzR and spMuzR.name == "muzzle_r", "getMuzzlePosition must return muzzle_r after akimbo_fire_r callback")
                 semi:disableCodAkimbo("idle")
                 assert(semi.MuzzleAttachmentName == "muzzle", "disableCodAkimbo must restore muzzle")
 
                 -- 2) Full-auto akimbo keeps Secondary.Automatic == true
                 local autoGun = table.Copy(semi)
                 autoGun.Primary = { ClipSize = 30, ClipSize_Orig = 30, Automatic = true, Ammo = "SMG1" }
+                autoGun.FireMode = "auto"
+                autoGun.FireModes = { "auto", "semi" }
                 autoGun:enableCodAkimbo(false)
                 assert(autoGun.Secondary.Automatic == true, "full-auto akimbo must keep Secondary.Automatic == true")
 
@@ -684,6 +726,13 @@ internal static class AdditionalChecks
             var plawQ = Quaternion.CreateFromAxisAngle(Vector3.UnitX, 40.77f * MathF.PI / 180f);
             var plawLeveled = QcProjectGenerator.LevelResidualRoll((new Vector3(7f, 0f, 0f), plawQ));
             check(MathF.Abs(Quaternion.Dot(plawQ, plawLeveled.Q)) > 0.9999f, "P-LAW 40.77° tilt must not be altered by LevelResidualRoll");
+
+            // Restored built-in holo reticles for Type-2 (fmg) & KBAR-32 (ar57); iron-sight guns remain false.
+            check(Iw7WeaponProfiles.Find("fmg")!.IronReticle, "Type-2 (fmg) must have IronReticle = true");
+            check(Iw7WeaponProfiles.Find("ar57")!.IronReticle, "KBAR-32 (ar57) must have IronReticle = true");
+            check(!Iw7WeaponProfiles.Find("m4")!.IronReticle, "NV4 (m4) must keep IronReticle = false");
+            check(!Iw7WeaponProfiles.Find("mp28")!.IronReticle, "Trencher (mp28) must keep IronReticle = false");
+            check(!Iw7WeaponProfiles.Find("mod2187")!.IronReticle, "M.2187 (mod2187) must keep IronReticle = false");
         });
     }
 }
