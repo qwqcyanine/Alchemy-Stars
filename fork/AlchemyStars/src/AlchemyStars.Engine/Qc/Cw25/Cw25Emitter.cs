@@ -591,8 +591,8 @@ public static partial class Cw25Lua
         var traits = plan.Traits;
         var useEnergyMuzzle = traits.IsEnergy || traits.IsPlasmaLauncher;
         var particleInit = weapon.ParticlePcf is { Length: > 0 } pcf
-            ? $"\ngame.AddParticles(\"{pcf}\")\nPrecacheParticleSystem(\"{CodParticleGenerator.MuzzleUnsuppressed}\")\nPrecacheParticleSystem(\"{CodParticleGenerator.MuzzleSuppressed}\")\n"
-                + (useEnergyMuzzle ? $"PrecacheParticleSystem(\"{CodParticleGenerator.MuzzleEnergy}\")\nPrecacheParticleSystem(\"{CodParticleGenerator.MuzzleEnergySuppressed}\")\n" : "")
+            ? $"\n_G._codCw25PcfBase = _G._codCw25PcfBase or {{}}\nif not _G._codCw25PcfBase[\"{pcf}\"] then\n    _G._codCw25PcfBase[\"{pcf}\"] = true\n    game.AddParticles(\"{pcf}\")\n    PrecacheParticleSystem(\"{CodParticleGenerator.MuzzleUnsuppressed}\")\n    PrecacheParticleSystem(\"{CodParticleGenerator.MuzzleSuppressed}\")\nend\n"
+                + (useEnergyMuzzle ? "if not _G._codCw25PcfEnergy then\n    _G._codCw25PcfEnergy = true\n    PrecacheParticleSystem(\"" + CodParticleGenerator.MuzzleEnergy + "\")\n    PrecacheParticleSystem(\"" + CodParticleGenerator.MuzzleEnergySuppressed + "\")\nend\n" : "")
             : "";
         var muzzleUnsupp = weapon.ParticlePcf is { Length: > 0 }
             ? (useEnergyMuzzle ? CodParticleGenerator.MuzzleEnergy : CodParticleGenerator.MuzzleUnsuppressed)

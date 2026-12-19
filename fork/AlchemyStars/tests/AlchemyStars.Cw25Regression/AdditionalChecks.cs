@@ -10,8 +10,8 @@ namespace AlchemyStars.Cw25Regression;
 internal static class AdditionalChecks
 {
     // Bump both whenever Qc/Cw25/Lua/cw_cod_runtime.lua is modified!
-    private const int ExpectedRuntimeVersion = 3;
-    private const string ExpectedRuntimeSha256 = "19f62d988e607ff730e8bd895e788b8af4042156497d06369655e2563bdab62b";
+    private const int ExpectedRuntimeVersion = 4;
+    private const string ExpectedRuntimeSha256 = "be5171a5231952d3c32bf5fdc5ddeac1906df407bd28146c09e81eeb4a0fe550";
 
     public static void RunAll(
         Action<string, Action> run,
@@ -37,15 +37,206 @@ internal static class AdditionalChecks
                 $"increment Cw25Runtime.Version and update ExpectedRuntimeVersion/ExpectedRuntimeSha256 in AdditionalChecks.cs.");
         });
 
-        run("runtime pure Lua AST & prediction safety: zero timer.Simple and valid Lua 5.2 AST", () =>
+        run("runtime pure Lua AST & prediction safety: zero timer.Simple, zero self.BaseClass, and valid Lua 5.2 AST", () =>
         {
             var script = new Script(CoreModules.None);
             script.LoadString(Cw25Runtime.Source, null, Cw25Runtime.FileName);
             script.LoadString(Cw25Runtime.BaseSwepShell, null, "weapon_cw_cod_base.lua");
             check(!Cw25Runtime.Source.Contains("timer.Simple(", StringComparison.Ordinal),
                 "cw_cod_runtime.lua must use CurTime() state machines instead of timer.Simple");
+            check(!Cw25Runtime.Source.Contains("self.BaseClass", StringComparison.Ordinal),
+                "cw_cod_runtime.lua must not invoke self.BaseClass (causes infinite tail-call recursion under 2-level SWEP inheritance)");
             check(Cw25Runtime.BaseSwepShell.Contains("SWEP.Base = \"cw_base\"", StringComparison.Ordinal),
                 "weapon_cw_cod_base shell must inherit from cw_base");
+        });
+
+        run("runtime gmod 2-level TableInherit: zero infinite recursion across all 15 overridden methods", () =>
+        {
+            var script = new Script(CoreModules.Basic | CoreModules.Table | CoreModules.TableIterators | CoreModules.String | CoreModules.Math);
+            script.DoString("""
+                AddCSLuaFile = function() end
+                CLIENT = true
+                SERVER = true
+                CW_IDLE = 0
+                CW_AIMING = 1
+                CW_CUSTOMIZE = 2
+                CW_HOLSTER_START = 3
+                CW_HOLSTER_END = 4
+                IN_USE = 32
+                IN_ATTACK2 = 2048
+                DMG_BULLET = 2
+                TRACER_LINE_AND_WHIZ = 4
+                HITGROUP_HEAD = 1
+                game = { AddAmmoType = function() end, SinglePlayer = function() return false end }
+                language = { Add = function() end }
+                Material = function() return {} end
+                hook = { Add = function() end, Run = function() end }
+                effects = { Register = function() end }
+                scripted_ents = { Register = function() end }
+                engine = { TickInterval = function() return 0.015 end }
+                CurTime = function() return 10 end
+                UnPredictedCurTime = function() return 10 end
+                RealTime = function() return 10 end
+                IsValid = function(x) return x ~= nil and x ~= false end
+                IsEntity = function() return false end
+                istable = function(x) return type(x) == "table" end
+                isstring = function(x) return type(x) == "string" end
+                Vector = function(x, y, z) return { x = x or 0, y = y or 0, z = z or 0 } end
+                Color = function(r, g, b, a) return { r = r, g = g, b = b, a = a } end
+                bit = { band = function() return 0 end, bor = function() return 0 end }
+                math.Clamp = function(v, lo, hi) if v < lo then return lo elseif v > hi then return hi else return v end end
+                Lerp = function(t, a, b) return a + (b - a) * t end
+                table.Copy = function(t)
+                    local out = {}
+                    for k, v in pairs(t) do
+                        if type(v) == "table" then out[k] = table.Copy(v) else out[k] = v end
+                    end
+                    return out
+                end
+                table.Merge = function(dest, src)
+                    for k, v in pairs(src) do
+                        if type(v) == "table" and type(dest[k]) == "table" then
+                            table.Merge(dest[k], v)
+                        else
+                            dest[k] = v
+                        end
+                    end
+                    return dest
+                end
+
+                local BaseClassTable = {}
+                baseclass = {
+                    Get = function(name)
+                        if SWEP then SWEP.Base = name end
+                        BaseClassTable[name] = BaseClassTable[name] or {}
+                        return BaseClassTable[name]
+                    end,
+                    Set = function(name, tab)
+                        if not BaseClassTable[name] then
+                            BaseClassTable[name] = tab
+                        else
+                            table.Merge(BaseClassTable[name], tab)
+                        end
+                        BaseClassTable[name].ThisClass = name
+                    end
+                }
+
+                local WeaponList = {}
+                local function TableInherit(t, base)
+                    for k, v in pairs(base) do
+                        if t[k] == nil then
+                            t[k] = v
+                        elseif k ~= "BaseClass" and istable(t[k]) and istable(v) then
+                            TableInherit(t[k], v)
+                        end
+                    end
+                    t.BaseClass = base
+                    return t
+                end
+                weapons = {
+                    GetStored = function(name) return WeaponList[name] end,
+                    Register = function(t, name)
+                        t.ClassName = name
+                        WeaponList[name] = t
+                    end,
+                    Get = function(name)
+                        local stored = WeaponList[name]
+                        if not stored then return nil end
+                        local ret = {}
+                        for k, v in pairs(stored) do
+                            ret[k] = istable(v) and table.Copy(v) or v
+                        end
+                        ret.Base = ret.Base or "weapon_base"
+                        if ret.Base ~= name then
+                            local base = weapons.Get(ret.Base)
+                            if base then ret = TableInherit(ret, base) end
+                        end
+                        return ret
+                    end,
+                    OnLoaded = function()
+                        for k in pairs(WeaponList) do
+                            baseclass.Set(k, weapons.Get(k))
+                        end
+                    end
+                }
+
+                CALLS = {}
+                local methods = {
+                    "CalculateEffectiveRange", "CreateMuzzle", "Deploy", "PrimaryAttack", "SecondaryAttack",
+                    "Reload", "beginReload", "finishReload", "FireBullet", "enableM203", "disableM203",
+                    "fireM203", "reloadM203", "isReloadingM203", "IndividualThink"
+                }
+                local cwBase = {
+                    Initialize = function() end
+                }
+                for _, m in ipairs(methods) do
+                    CALLS[m] = 0
+                    cwBase[m] = function(self)
+                        CALLS[m] = CALLS[m] + 1
+                        if m == "Deploy" then return true end
+                        if m == "isReloadingM203" then return false end
+                    end
+                end
+                weapons.Register(cwBase, "cw_base")
+                """);
+
+            // Load runtime v4 & base shell with global SWEP == nil during runtime load (matches real GMod autorun order)
+            script.DoString(Cw25Runtime.Source, null, Cw25Runtime.FileName);
+            script.DoString("""
+                SWEP = {}
+                """);
+            script.DoString(Cw25Runtime.BaseSwepShell, null, "weapon_cw_cod_base.lua");
+            script.DoString("""
+                weapons.Register(SWEP, "weapon_cw_cod_base")
+                SWEP = nil
+
+                local leaf = {
+                    Base = "weapon_cw_cod_base",
+                    Primary = { ClipSize = 30, Ammo = "AR2" },
+                    Animations = { idle = "idle" },
+                    CodFeatures = { baseAnims = { idle = "idle" } },
+                    GetOwner = function() return nil end,
+                    Clip1 = function() return 30 end,
+                    isReloading = function() return false end,
+                }
+                weapons.Register(leaf, "cw_iw7_test")
+                weapons.OnLoaded()
+
+                local wep = weapons.Get("cw_iw7_test")
+                assert(wep.BaseClass and wep.BaseClass.ClassName == "weapon_cw_cod_base",
+                    "Expected 2-level TableInherit where leaf.BaseClass == weapon_cw_cod_base")
+                assert(baseclass.Get("cw_base").ThisClass == "cw_base",
+                    "Expected cw_base registered in baseclass table")
+
+                wep:CalculateEffectiveRange()
+                wep:CreateMuzzle()
+                wep:Deploy()
+                wep:PrimaryAttack()
+                wep:SecondaryAttack()
+                wep:Reload()
+                wep:beginReload()
+                wep:finishReload()
+                wep:FireBullet(30, 0.01, 0, 1)
+                wep:enableM203()
+                wep:disableM203(true)
+                wep:fireM203(true)
+                wep:reloadM203()
+                wep:isReloadingM203()
+                wep:IndividualThink()
+                """);
+
+            var calls = script.Globals.Get("CALLS").Table;
+            string[] allMethods =
+            [
+                "CalculateEffectiveRange", "CreateMuzzle", "Deploy", "PrimaryAttack", "SecondaryAttack",
+                "Reload", "beginReload", "finishReload", "FireBullet", "enableM203", "disableM203",
+                "fireM203", "reloadM203", "isReloadingM203", "IndividualThink"
+            ];
+            foreach (var m in allMethods)
+            {
+                var count = (int)calls.Get(m).Number;
+                check(count == 1, $"Expected cw_base.{m} to be called exactly once, got {count}");
+            }
         });
 
         run("runtime cleanup: deletes legacy, pre-v3 iw7 runtime, and older versions while keeping newer", () =>

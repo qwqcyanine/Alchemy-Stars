@@ -223,7 +223,7 @@ public static partial class QcProjectGenerator
 
         var materialLog = request.ConvertMaterials
             ? CodMaterialConverter.Convert(
-                request.Parts.Select(part => part.FilePath),
+                request.Parts.Where(part => request.IncludeHands || part.Kind != ModelPartKind.ViewHands).Select(part => part.FilePath),
                 Path.Combine(output, "materials", materials.Replace('/', Path.DirectorySeparatorChar)),
                 materials,
                 VmtEnvmapStyle.Cw25,
