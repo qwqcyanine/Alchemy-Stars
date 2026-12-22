@@ -10,9 +10,11 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
 from pathlib import Path
 
+import bmesh
 import bpy
 from mathutils import Euler, Matrix, Vector
 
@@ -28,6 +30,26 @@ HIDE_NAME_PATTERNS = (
     "sling",
     "charm",
     "laser_beam",
+    "_miss_",
+    "missile",
+)
+
+STRAY_BONE_SUBSTRINGS = (
+    "strap",
+    "sling",
+    "cosmetic",
+    "suctioncup",
+    "loose_round",
+    "b_loader",
+    "speedloader",
+    "missile",
+    "rocket",
+    "spent",
+)
+
+STRAY_BONE_REGEXES = (
+    re.compile(r"^j_bullet\d*($|_)"),
+    re.compile(r"^j_shell\d*$"),
 )
 
 GLASS_NAME_PATTERNS = (
@@ -319,6 +341,143 @@ def filter_weapon_meshes(meshes: list[bpy.types.Object]) -> list[bpy.types.Objec
     return kept or candidates
 
 
+def _is_stray_bone_name(name: str) -> bool:
+    low = name.lower()
+    if any(sub in low for sub in STRAY_BONE_SUBSTRINGS):
+        return True
+    return any(rx.search(low) for rx in STRAY_BONE_REGEXES)
+
+
+def clean_stray_geometry(meshes: list[bpy.types.Object]) -> list[bpy.types.Object]:
+    """Remove bind-pose straps/slings/loose ammo/speedloaders/missiles and floating detached islands."""
+    # Pass 1: Delete vertices predominantly weighted to stray helper/strap/ammo bones
+    non_empty: list[bpy.types.Object] = []
+    for obj in meshes:
+        if obj.type != "MESH" or not obj.data.vertices:
+            continue
+        bad_vg = {vg.index for vg in obj.vertex_groups if _is_stray_bone_name(vg.name)}
+        if bad_vg:
+            bad_vert_indices = set()
+            for v in obj.data.vertices:
+                if not v.groups:
+                    continue
+                dominant = max(v.groups, key=lambda g: g.weight)
+                if dominant.group in bad_vg and dominant.weight >= 0.25:
+                    bad_vert_indices.add(v.index)
+            if bad_vert_indices:
+                bm = bmesh.new()
+                bm.from_mesh(obj.data)
+                bm.verts.ensure_lookup_table()
+                to_del = [bm.verts[i] for i in bad_vert_indices if i < len(bm.verts)]
+                if to_del:
+                    bmesh.ops.delete(bm, geom=to_del, context="VERTS")
+                    bm.to_mesh(obj.data)
+                    obj.data.update()
+                bm.free()
+
+        if len(obj.data.vertices) == 0:
+            obj.hide_render = True
+            obj.hide_viewport = True
+        else:
+            non_empty.append(obj)
+
+    if not non_empty:
+        return meshes
+
+    # Pass 2: Find core weapon bounding box from the largest meshes, then prune small floating islands
+    # parked in empty air (e.g., spare magazines/missiles/bullets outside the weapon body).
+    total_verts = sum(len(o.data.vertices) for o in non_empty)
+    by_verts = sorted(non_empty, key=lambda o: len(o.data.vertices), reverse=True)
+    core_objs = by_verts[: max(1, min(3, len(by_verts)))]
+
+    core_min = Vector((1e9, 1e9, 1e9))
+    core_max = Vector((-1e9, -1e9, -1e9))
+    for obj in core_objs:
+        mat = obj.matrix_world
+        # Use 2nd-98th percentile per axis so a single floating island inside a core mesh doesn't skew core bounds
+        xs, ys, zs = [], [], []
+        step = max(1, len(obj.data.vertices) // 1000)
+        for i in range(0, len(obj.data.vertices), step):
+            p = mat @ obj.data.vertices[i].co
+            xs.append(p.x)
+            ys.append(p.y)
+            zs.append(p.z)
+        if not xs:
+            continue
+        xs.sort()
+        ys.sort()
+        zs.sort()
+        lo = int(len(xs) * 0.02)
+        hi = max(lo, int(len(xs) * 0.98) - 1)
+        core_min.x = min(core_min.x, xs[lo])
+        core_min.y = min(core_min.y, ys[lo])
+        core_min.z = min(core_min.z, zs[lo])
+        core_max.x = max(core_max.x, xs[hi])
+        core_max.y = max(core_max.y, ys[hi])
+        core_max.z = max(core_max.z, zs[hi])
+
+    margin = 1.0
+    exp_min = core_min - Vector((margin, margin, margin))
+    exp_max = core_max + Vector((margin, margin, margin))
+
+    final_kept: list[bpy.types.Object] = []
+    for obj in non_empty:
+        bm = bmesh.new()
+        bm.from_mesh(obj.data)
+        mat = obj.matrix_world
+
+        visited = set()
+        del_verts = []
+        for v in bm.verts:
+            if v in visited:
+                continue
+            stack = [v]
+            island = []
+            visited.add(v)
+            while stack:
+                cur = stack.pop()
+                island.append(cur)
+                for e in cur.link_edges:
+                    nxt = e.other_vert(cur)
+                    if nxt not in visited:
+                        visited.add(nxt)
+                        stack.append(nxt)
+
+            # Prune disconnected floating islands that lie completely outside the core weapon box
+            if len(island) < total_verts * 0.22:
+                imin = Vector((1e9, 1e9, 1e9))
+                imax = Vector((-1e9, -1e9, -1e9))
+                for iv in island:
+                    p = mat @ iv.co
+                    imin.x = min(imin.x, p.x)
+                    imin.y = min(imin.y, p.y)
+                    imin.z = min(imin.z, p.z)
+                    imax.x = max(imax.x, p.x)
+                    imax.y = max(imax.y, p.y)
+                    imax.z = max(imax.z, p.z)
+                overlaps = (
+                    imax.x >= exp_min.x and imin.x <= exp_max.x
+                    and imax.y >= exp_min.y and imin.y <= exp_max.y
+                    and imax.z >= exp_min.z and imin.z <= exp_max.z
+                )
+                if not overlaps:
+                    del_verts.extend(island)
+
+        if del_verts:
+            bmesh.ops.delete(bm, geom=del_verts, context="VERTS")
+            bm.to_mesh(obj.data)
+            obj.data.update()
+        bm.free()
+
+        if len(obj.data.vertices) == 0:
+            obj.hide_render = True
+            obj.hide_viewport = True
+        else:
+            final_kept.append(obj)
+
+    return final_kept or non_empty
+
+
 def compute_mesh_bounds(meshes: list[bpy.types.Object]) -> tuple[Vector, Vector, list[Vector]]:
     """Compute world-space bounding box and sampled vertices across visible meshes."""
     depsgraph = bpy.context.evaluated_depsgraph_get()
@@ -502,6 +661,7 @@ def import_and_prepare_weapon(cast_path: Path) -> tuple[bpy.types.Object, list[b
         raise RuntimeError(f"No meshes found in CAST: {cast_path}")
 
     visible_meshes = filter_weapon_meshes(all_meshes)
+    visible_meshes = clean_stray_geometry(visible_meshes)
     enhance_iw7_materials(cast_path, visible_meshes)
 
     bmin, bmax, _ = compute_mesh_bounds(visible_meshes)
