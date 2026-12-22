@@ -1,0 +1,187 @@
+{
+  "defaults": {
+    "exports_root": "D:\\Call_of_Duty_Tools\\exports_iw7",
+    "blender_exe": "D:\\SteamLibrary\\steamapps\\common\\Blender\\blender.exe",
+    "output_dir": "D:\\Call_of_Duty_Tools\\exports_iw7\\workshop_covers",
+    "resolution": 512,
+    "fps": 14,
+    "mode": "showcase",
+    "max_kb": 980,
+    "seconds_per_weapon": 0.72,
+    "inspect_duration": 2.0,
+    "turn_degrees": 11.0,
+    "badge_text": "",
+    "logo_path": "C:\\Program Files (x86)\\Steam\\appcache\\librarycache\\292730\\logo.png",
+    "backdrop_path": "C:\\Program Files (x86)\\Steam\\appcache\\librarycache\\292730\\library_hero.jpg",
+    "accent_color": "#F2D400",
+    "eevee_samples": 32
+  },
+  "packs": {
+    "assault_rifles": {
+      "title": "ASSAULT RIFLES",
+      "weapons": [
+        {
+          "name": "NV4",
+          "cast": "D:\\Call_of_Duty_Tools\\exports_iw7\\nv4_models\\models\\weapon_kb_m4_vm_camo\\weapon_kb_m4_vm_camo_LOD0.cast",
+          "inspect_anim": "D:\\Call_of_Duty_Tools\\exports_iw7\\nv4_anims\\animations\\vm_kb_m4_reload_empty.cast"
+        },
+        {
+          "name": "KBAR-32",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_ar57_mp\\weapon_bundle.json"
+        },
+        {
+          "name": "Volk",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_ake_mp\\weapon_bundle.json"
+        },
+        {
+          "name": "X-Eon",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_vr_mp\\weapon_bundle.json"
+        }
+      ]
+    },
+    "smgs": {
+      "title": "SMGS",
+      "weapons": [
+        {
+          "name": "Erad",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_erad_mp\\weapon_bundle.json"
+        },
+        {
+          "name": "Karma-45",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_crb_mp\\weapon_bundle.json"
+        },
+        {
+          "name": "FHR-40",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_fhr_mp\\weapon_bundle.json"
+        },
+        {
+          "name": "RPR Evo",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_ripper_mp\\weapon_bundle.json"
+        }
+      ]
+    },
+    "shotguns": {
+      "title": "SHOTGUNS",
+      "weapons": [
+        {
+          "name": "Reaver",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_devastator_mp\\weapon_bundle.json"
+        },
+        {
+          "name": "Banshee",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_sonic_mp\\weapon_bundle.json"
+        },
+        {
+          "name": "DCM-8",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_sdfshotty_mp\\weapon_bundle.json"
+        },
+        {
+          "name": "S-Ravage",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_spasc_mp\\weapon_bundle.json"
+        }
+      ]
+    },
+    "lmgs": {
+      "title": "LMGS",
+      "weapons": [
+        {
+          "name": "R.A.W.",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_sdflmg_mp\\weapon_bundle.json"
+        },
+        {
+          "name": "Mauler",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_mauler_mp\\weapon_bundle.json"
+        },
+        {
+          "name": "Titan",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_lmg03_mp\\weapon_bundle.json"
+        },
+        {
+          "name": "Auger",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_minilmg_mp\\weapon_bundle.json"
+        }
+      ]
+    },
+    "sniper_rifles": {
+      "title": "SNIPER RIFLES",
+      "weapons": [
+        {
+          "name": "KBS Longbow",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_kbs_mp\\weapon_bundle.json"
+        },
+        {
+          "name": "EBR-800",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_m8_mp\\weapon_bundle.json"
+        },
+        {
+          "name": "TF-141",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_cheytacc_mp\\weapon_bundle.json"
+        },
+        {
+          "name": "Trek-50",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_ba50cal_mp\\weapon_bundle.json"
+        }
+      ]
+    },
+    "pistols": {
+      "title": "PISTOLS",
+      "weapons": [
+        {
+          "name": "EMC",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_emc_mp\\weapon_bundle.json"
+        },
+        {
+          "name": "Oni",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_nrg_mp\\weapon_bundle.json"
+        },
+        {
+          "name": "Hailstorm",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_revolver_mp\\weapon_bundle.json"
+        },
+        {
+          "name": "Stallion .44",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_mag_mp\\weapon_bundle.json"
+        }
+      ]
+    },
+    "launchers": {
+      "title": "LAUNCHERS",
+      "seconds_per_weapon": 0.95,
+      "weapons": [
+        {
+          "name": "Spartan SA3",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_lockon_mp\\weapon_bundle.json"
+        },
+        {
+          "name": "P-LAW",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_chargeshot_mp\\weapon_bundle.json"
+        },
+        {
+          "name": "Venom-X",
+          "bundle": "D:\\Call_of_Duty_Tools\\exports_iw7\\auto_cache\\iw7_venomx_mp\\weapon_bundle.json"
+        }
+      ]
+    },
+    "shared": {
+      "title": "SHARED BASE",
+      "weapons": [
+        {
+          "name": "VMC Optic",
+          "cast": "D:\\Call_of_Duty_Tools\\exports_iw7\\cw25_pack_src\\models\\attachment_vmh_vm_camo\\attachment_vmh_vm_camo_LOD0.cast"
+        },
+        {
+          "name": "ACOG Digital",
+          "cast": "D:\\Call_of_Duty_Tools\\exports_iw7\\cw25_pack_src\\models\\attachment_acogdigital_vm_camo\\attachment_acogdigital_vm_camo_LOD0.cast"
+        },
+        {
+          "name": "Foregrip",
+          "cast": "D:\\Call_of_Duty_Tools\\exports_iw7\\cw25_pack_src\\models\\attachment_foregrip_4_vm_camo\\attachment_foregrip_4_vm_camo_LOD0.cast"
+        },
+        {
+          "name": "Suppressor",
+          "cast": "D:\\Call_of_Duty_Tools\\exports_iw7\\cw25_pack_src\\models\\attachment_suppressor_4_vm_camo\\attachment_suppressor_4_vm_camo_LOD0.cast"
+        }
+      ]
+    }
+  }
+}
