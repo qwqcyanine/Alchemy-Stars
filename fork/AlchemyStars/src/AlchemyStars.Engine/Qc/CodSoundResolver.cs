@@ -79,7 +79,7 @@ public static partial class CodSoundResolver
             {
                 var soundExpr = paths.Length == 1
                     ? $"\"{paths[0]}\""
-                    : "{\n" + string.Join(",\n", paths.Select(path => $"    \"{path}\"")) + "\n}";
+                    : "{\n" + string.Join(",\n", paths.Select(path => $"\t\"{path}\"")) + "\n}";
                 lua.AppendLine($"CustomizableWeaponry:addReloadSound(\"{alias}\", {soundExpr})");
                 continue;
             }

@@ -90,82 +90,87 @@ public static partial class Cw25Lua
                 var mods = weapon.CodPartMods?.GetValueOrDefault(token);
 
                 attsLua.AppendLine("do")
-                    .AppendLine("    local att = {}")
-                    .AppendLine($"    att.name = \"{attName}\"")
-                    .AppendLine($"    att.displayName = \"{display}\"")
-                    .AppendLine($"    att.displayNameShort = \"{shortName}\"")
-                    .AppendLine("    att.isBG = true");
-                if (isSuppressed) attsLua.AppendLine("    att.isSuppressor = true");
+                    .AppendLine("\tlocal att = {}")
+                    .AppendLine($"\tatt.name = \"{attName}\"")
+                    .AppendLine($"\tatt.displayName = \"{display}\"")
+                    .AppendLine($"\tatt.displayNameShort = \"{shortName}\"")
+                    .AppendLine("\tatt.isBG = true");
+                if (isSuppressed) attsLua.AppendLine("\tatt.isSuppressor = true");
                 var statBlock = StatModifiersBlock(mods);
-                if (statBlock.Length > 0) attsLua.AppendLine($"    att.statModifiers = {statBlock}");
-                if (icon is not null)
-                    attsLua.AppendLine($"    if CLIENT then\n        att.displayIcon = surface.GetTextureID(\"{icon}\")\n    end");
-
-                attsLua.AppendLine("    function att:attachFunc()")
-                    .AppendLine($"        self:setBodygroup({bgIndex}, {part})");
-                if (isSuppressed)
+                if (statBlock.Length > 0) attsLua.AppendLine($"\tatt.statModifiers = {statBlock}");
+                if (icon is not null || isSuppressed)
                 {
-                    attsLua.AppendLine("        self:updateSoundTo(self.FireSoundSuppressed, CustomizableWeaponry.sounds.SUPPRESSED)")
-                        .AppendLine("        self.dt.Suppressed = true");
+                    attsLua.AppendLine()
+                        .AppendLine("\tif CLIENT then");
+                    if (icon is not null)
+                        attsLua.AppendLine($"\t\tatt.displayIcon = surface.GetTextureID(\"{icon}\")");
+                    if (isSuppressed)
+                        attsLua.AppendLine("\t\tatt.description = {[1] = {t = \"Decreases firing noise.\", c = CustomizableWeaponry.textColors.POSITIVE}}");
+                    attsLua.AppendLine("\tend");
                 }
+
+                attsLua.AppendLine()
+                    .AppendLine("\tfunction att:attachFunc()")
+                    .AppendLine($"\t\tself:setBodygroup({bgIndex}, {part})");
+                if (isSuppressed)
+                    attsLua.AppendLine("\t\tself.dt.Suppressed = true");
                 if (capacity is { } rounds)
                 {
-                    attsLua.AppendLine("        self:unloadWeapon()")
-                        .AppendLine($"        self.Primary.ClipSize = {rounds}")
-                        .AppendLine($"        self.Primary.ClipSize_Orig = {rounds}");
+                    attsLua.AppendLine("\t\tself:unloadWeapon()")
+                        .AppendLine($"\t\tself.Primary.ClipSize = {rounds}")
+                        .AppendLine($"\t\tself.Primary.ClipSize_Orig = {rounds}");
                     if (magVariant is not null)
                     {
                         var suffix = MagVariants.First(item => item.Variant == magVariant).Suffix;
                         if (weapon.Sequences.ContainsKey("reload" + suffix))
                         {
-                            attsLua.AppendLine($"        self.Animations.reload = \"reload{suffix}\"");
+                            attsLua.AppendLine($"\t\tself.Animations.reload = \"reload{suffix}\"");
                             var (frames, magFrame, _) = weapon.Sequences["reload" + suffix];
-                            attsLua.AppendLine($"        self.ReloadTime = {Num((magFrame ?? (int)(frames * 0.6f)) / Fps)}")
-                                .AppendLine($"        self.ReloadHalt = {Num(frames / Fps)}");
+                            attsLua.AppendLine($"\t\tself.ReloadTime = {Num((magFrame ?? (int)(frames * 0.6f)) / Fps)}")
+                                .AppendLine($"\t\tself.ReloadHalt = {Num(frames / Fps)}");
                         }
                         if (weapon.Sequences.ContainsKey("reload_empty" + suffix))
                         {
-                            attsLua.AppendLine($"        self.Animations.reload_empty = \"reload_empty{suffix}\"");
+                            attsLua.AppendLine($"\t\tself.Animations.reload_empty = \"reload_empty{suffix}\"");
                             var (frames, magFrame, _) = weapon.Sequences["reload_empty" + suffix];
-                            attsLua.AppendLine($"        self.ReloadTime_Empty = {Num((magFrame ?? (int)(frames * 0.6f)) / Fps)}")
-                                .AppendLine($"        self.ReloadHalt_Empty = {Num(frames / Fps)}");
+                            attsLua.AppendLine($"\t\tself.ReloadTime_Empty = {Num((magFrame ?? (int)(frames * 0.6f)) / Fps)}")
+                                .AppendLine($"\t\tself.ReloadHalt_Empty = {Num(frames / Fps)}");
                         }
                     }
                 }
-                attsLua.AppendLine("    end");
+                attsLua.AppendLine("\tend");
 
-                attsLua.AppendLine("    function att:detachFunc()")
-                    .AppendLine($"        self:setBodygroup({bgIndex}, {defaultIndex})");
+                attsLua.AppendLine()
+                    .AppendLine("\tfunction att:detachFunc()")
+                    .AppendLine($"\t\tself:setBodygroup({bgIndex}, {defaultIndex})");
                 if (isSuppressed)
-                {
-                    attsLua.AppendLine("        self:restoreSound()")
-                        .AppendLine("        self.dt.Suppressed = false");
-                }
+                    attsLua.AppendLine("\t\tself:resetSuppressorStatus()");
                 if (capacity is not null)
                 {
-                    attsLua.AppendLine("        self:unloadWeapon()")
-                        .AppendLine("        self.Primary.ClipSize = self.Primary.ClipSize_ORIG_REAL")
-                        .AppendLine("        self.Primary.ClipSize_Orig = self.Primary.ClipSize_ORIG_REAL");
+                    attsLua.AppendLine("\t\tself:unloadWeapon()")
+                        .AppendLine("\t\tself.Primary.ClipSize = self.Primary.ClipSize_ORIG_REAL")
+                        .AppendLine("\t\tself.Primary.ClipSize_Orig = self.Primary.ClipSize_ORIG_REAL");
                     if (magVariant is not null)
                     {
                         var baseReload = weapon.Sequences.GetValueOrDefault("reload");
                         var baseEmpty = weapon.Sequences.GetValueOrDefault("reload_empty");
                         if (weapon.Sequences.ContainsKey("reload" + (magVariant == "smag" ? "_smag" : "_xmag")) && baseReload.Frames > 0)
                         {
-                            attsLua.AppendLine("        self.Animations.reload = \"reload\"")
-                                .AppendLine($"        self.ReloadTime = {Num((baseReload.MagFrame ?? (int)(baseReload.Frames * 0.6f)) / Fps)}")
-                                .AppendLine($"        self.ReloadHalt = {Num(baseReload.Frames / Fps)}");
+                            attsLua.AppendLine("\t\tself.Animations.reload = \"reload\"")
+                                .AppendLine($"\t\tself.ReloadTime = {Num((baseReload.MagFrame ?? (int)(baseReload.Frames * 0.6f)) / Fps)}")
+                                .AppendLine($"\t\tself.ReloadHalt = {Num(baseReload.Frames / Fps)}");
                         }
                         if (weapon.Sequences.ContainsKey("reload_empty" + (magVariant == "smag" ? "_smag" : "_xmag")) && baseEmpty.Frames > 0)
                         {
-                            attsLua.AppendLine("        self.Animations.reload_empty = \"reload_empty\"")
-                                .AppendLine($"        self.ReloadTime_Empty = {Num((baseEmpty.MagFrame ?? (int)(baseEmpty.Frames * 0.6f)) / Fps)}")
-                                .AppendLine($"        self.ReloadHalt_Empty = {Num(baseEmpty.Frames / Fps)}");
+                            attsLua.AppendLine("\t\tself.Animations.reload_empty = \"reload_empty\"")
+                                .AppendLine($"\t\tself.ReloadTime_Empty = {Num((baseEmpty.MagFrame ?? (int)(baseEmpty.Frames * 0.6f)) / Fps)}")
+                                .AppendLine($"\t\tself.ReloadHalt_Empty = {Num(baseEmpty.Frames / Fps)}");
                         }
                     }
                 }
-                attsLua.AppendLine("    end")
-                    .AppendLine("    CustomizableWeaponry:registerAttachment(att)")
+                attsLua.AppendLine("\tend")
+                    .AppendLine()
+                    .AppendLine("\tCustomizableWeaponry:registerAttachment(att)")
                     .AppendLine("end\n");
             }
 
@@ -191,7 +196,7 @@ public static partial class Cw25Lua
             foreach (var part in packGroup)
             {
                 var animFlag = part.Class.Contains("vmh", StringComparison.OrdinalIgnoreCase) ? ", animated = true" : "";
-                attachmentModels.AppendLine($"        [\"{part.Class}\"] = {{model = \"models/cod_attachments/{part.Class}.mdl\", bone = \"{part.Mount}\", pos = Vector(0, 0, 0), angle = Angle(0, 0, 0), size = Vector(1, 1, 1){animFlag}}},");
+                attachmentModels.AppendLine($"\t\t[\"{part.Class}\"] = {{model = \"models/cod_attachments/{part.Class}.mdl\", bone = \"{part.Mount}\", pos = Vector(0, 0, 0), angle = Angle(0, 0, 0), size = Vector(1, 1, 1){animFlag}}},");
             }
         }
 
@@ -201,22 +206,25 @@ public static partial class Cw25Lua
             var sideLaserName = $"att_{id}_peq_side";
             var hgIcon = weapon.SlotIcons?.GetValueOrDefault("rail_cover");
             attsLua.AppendLine("do")
-                .AppendLine("    local att = {}")
-                .AppendLine($"    att.name = \"{hgAttName}\"")
-                .AppendLine("    att.displayName = \"Remove Rail Cover\"")
-                .AppendLine("    att.displayNameShort = \"No Cover\"")
-                .AppendLine("    att.isBG = true");
+                .AppendLine("\tlocal att = {}")
+                .AppendLine($"\tatt.name = \"{hgAttName}\"")
+                .AppendLine("\tatt.displayName = \"Remove Rail Cover\"")
+                .AppendLine("\tatt.displayNameShort = \"No Cover\"")
+                .AppendLine("\tatt.isBG = true");
             if (hgIcon is not null)
-                attsLua.AppendLine($"    if CLIENT then\n        att.displayIcon = surface.GetTextureID(\"{hgIcon}\")\n    end");
-            attsLua.AppendLine("    function att:attachFunc()")
-                .AppendLine($"        self:setBodygroup({hgBg}, 1)")
-                .AppendLine("    end")
-                .AppendLine("    function att:detachFunc()")
-                .AppendLine($"        if not (self.ActiveAttachments and self.ActiveAttachments[\"{sideLaserName}\"]) then")
-                .AppendLine($"            self:setBodygroup({hgBg}, 0)")
-                .AppendLine("        end")
-                .AppendLine("    end")
-                .AppendLine("    CustomizableWeaponry:registerAttachment(att)")
+                attsLua.AppendLine($"\n\tif CLIENT then\n\t\tatt.displayIcon = surface.GetTextureID(\"{hgIcon}\")\n\tend");
+            attsLua.AppendLine()
+                .AppendLine("\tfunction att:attachFunc()")
+                .AppendLine($"\t\tself:setBodygroup({hgBg}, 1)")
+                .AppendLine("\tend")
+                .AppendLine()
+                .AppendLine("\tfunction att:detachFunc()")
+                .AppendLine($"\t\tif not (self.ActiveAttachments and self.ActiveAttachments[\"{sideLaserName}\"]) then")
+                .AppendLine($"\t\t\tself:setBodygroup({hgBg}, 0)")
+                .AppendLine("\t\tend")
+                .AppendLine("\tend")
+                .AppendLine()
+                .AppendLine("\tCustomizableWeaponry:registerAttachment(att)")
                 .AppendLine("end\n");
             slots.Add(("Rail Cover", [hgAttName], null));
         }
@@ -232,34 +240,38 @@ public static partial class Cw25Lua
                 laserAtts.Add(attName);
                 var peqIcon = weapon.SlotIcons?.GetValueOrDefault("laser") ?? "atts/anpeq15";
                 attsLua.AppendLine("do")
-                    .AppendLine("    local att = {}")
-                    .AppendLine($"    att.name = \"{attName}\"")
-                    .AppendLine($"    att.displayName = \"{display}\"")
-                    .AppendLine($"    att.displayNameShort = \"{shortName}\"")
-                    .AppendLine("    att.laserRange = 4096")
-                    .AppendLine("    att.laserBeamRange = 75")
-                    .AppendLine("    att.colorType = CustomizableWeaponry.colorableParts.COLOR_TYPE_BEAM")
-                    .AppendLine("    att.laserAimViewPunch = true")
-                    .AppendLine("    att.highReadySpreadBoost = 0.2")
-                    .AppendLine("    att.statModifiers = {HipSpreadMult = -0.2, MaxSpreadIncMult = -0.15}")
-                    .AppendLine("    if CLIENT then")
-                    .AppendLine($"        att.displayIcon = surface.GetTextureID(\"{peqIcon}\")")
-                    .AppendLine("        att.reticle = \"cw2/reticles/aim_reticule\"")
-                    .AppendLine("    end")
-                    .AppendLine("    function att:attachFunc()")
-                    .AppendLine($"        self:setBodygroup({laserBg}, {bgIndex})");
+                    .AppendLine("\tlocal att = {}")
+                    .AppendLine($"\tatt.name = \"{attName}\"")
+                    .AppendLine($"\tatt.displayName = \"{display}\"")
+                    .AppendLine($"\tatt.displayNameShort = \"{shortName}\"")
+                    .AppendLine("\tatt.laserRange = 4096")
+                    .AppendLine("\tatt.laserBeamRange = 75")
+                    .AppendLine("\tatt.colorType = CustomizableWeaponry.colorableParts.COLOR_TYPE_BEAM")
+                    .AppendLine("\tatt.laserAimViewPunch = true")
+                    .AppendLine("\tatt.highReadySpreadBoost = 0.2")
+                    .AppendLine("\tatt.statModifiers = {HipSpreadMult = -0.2, MaxSpreadIncMult = -0.15}")
+                    .AppendLine()
+                    .AppendLine("\tif CLIENT then")
+                    .AppendLine($"\t\tatt.displayIcon = surface.GetTextureID(\"{peqIcon}\")")
+                    .AppendLine("\t\tatt.reticle = \"cw2/reticles/aim_reticule\"")
+                    .AppendLine("\tend")
+                    .AppendLine()
+                    .AppendLine("\tfunction att:attachFunc()")
+                    .AppendLine($"\t\tself:setBodygroup({laserBg}, {bgIndex})");
                 if (hidesHandguard && weapon.HandguardBodygroupIndex is { } hgIdx)
-                    attsLua.AppendLine($"        self:setBodygroup({hgIdx}, 1)");
-                attsLua.AppendLine("    end")
-                    .AppendLine("    function att:detachFunc()")
-                    .AppendLine($"        self:setBodygroup({laserBg}, 0)");
+                    attsLua.AppendLine($"\t\tself:setBodygroup({hgIdx}, 1)");
+                attsLua.AppendLine("\tend")
+                    .AppendLine()
+                    .AppendLine("\tfunction att:detachFunc()")
+                    .AppendLine($"\t\tself:setBodygroup({laserBg}, 0)");
                 if (hidesHandguard && weapon.HandguardBodygroupIndex is { } hgIdx2)
-                    attsLua.AppendLine($"        if not (self.ActiveAttachments and self.ActiveAttachments[\"{hgAttName}\"]) then self:setBodygroup({hgIdx2}, 0) end");
-                attsLua.AppendLine("    end")
-                    .AppendLine("    CustomizableWeaponry.laser.register(att)")
-                    .AppendLine("    CustomizableWeaponry:registerAttachment(att)")
+                    attsLua.AppendLine($"\t\tif not (self.ActiveAttachments and self.ActiveAttachments[\"{hgAttName}\"]) then self:setBodygroup({hgIdx2}, 0) end");
+                attsLua.AppendLine("\tend")
+                    .AppendLine()
+                    .AppendLine("\tCustomizableWeaponry.laser.register(att)")
+                    .AppendLine("\tCustomizableWeaponry:registerAttachment(att)")
                     .AppendLine("end\n");
-                attachmentModels.AppendLine($"        [\"{attName}\"] = {{model = \"models/props_junk/PopCan01a.mdl\", bone = \"{emitterBone}\", pos = Vector(0, 0, 0), angle = Angle(0, 0, 0), size = Vector(0.0001, 0.0001, 0.0001)}},");
+                attachmentModels.AppendLine($"\t\t[\"{attName}\"] = {{model = \"models/props_junk/PopCan01a.mdl\", bone = \"{emitterBone}\", pos = Vector(0, 0, 0), angle = Angle(0, 0, 0), size = Vector(0.0001, 0.0001, 0.0001)}},");
             }
 
             if (weapon.HasLaserTop) EmitPeq("peq_top", "PEQ-15 (Top)", "PEQ Top", 1, hidesHandguard: false);
@@ -272,10 +284,10 @@ public static partial class Cw25Lua
         {
             foreach (var muzzle in packParts.Where(part => part.Category.Equals("muzzles", StringComparison.OrdinalIgnoreCase)))
             {
-                posDeps.AppendLine($"        [\"{muzzle.Class}\"] = {{");
+                posDeps.AppendLine($"\t\t[\"{muzzle.Class}\"] = {{");
                 foreach (var (attName, offset) in barrelMuzzleMoves)
-                    posDeps.AppendLine($"            [\"{attName}\"] = Vector({Num(offset.X)}, {Num(-offset.Y)}, {Num(offset.Z)}),");
-                posDeps.AppendLine("        },");
+                    posDeps.AppendLine($"\t\t\t[\"{attName}\"] = Vector({Num(offset.X)}, {Num(-offset.Y)}, {Num(offset.Z)}),");
+                posDeps.AppendLine("\t\t},");
             }
         }
 
@@ -291,30 +303,35 @@ public static partial class Cw25Lua
                 targetList.Add(attName);
                 var traitIcon = weapon.SlotIcons?.GetValueOrDefault(iconKey);
                 attsLua.AppendLine("do")
-                    .AppendLine("    local att = {}")
-                    .AppendLine($"    att.name = \"{attName}\"")
-                    .AppendLine($"    att.displayName = \"{display}\"")
-                    .AppendLine($"    att.displayNameShort = \"{shortName}\"")
-                    .AppendLine($"    att.statModifiers = {statModifiers}");
+                    .AppendLine("\tlocal att = {}")
+                    .AppendLine($"\tatt.name = \"{attName}\"")
+                    .AppendLine($"\tatt.displayName = \"{display}\"")
+                    .AppendLine($"\tatt.displayNameShort = \"{shortName}\"");
+                if (!string.IsNullOrEmpty(statModifiers) && statModifiers != "{}")
+                    attsLua.AppendLine($"\tatt.statModifiers = {statModifiers}");
                 if (traitIcon is not null || !string.IsNullOrEmpty(clientDesc))
                 {
-                    attsLua.AppendLine("    if CLIENT then");
+                    attsLua.AppendLine()
+                        .AppendLine("\tif CLIENT then");
                     if (traitIcon is not null)
-                        attsLua.AppendLine($"        att.displayIcon = surface.GetTextureID(\"{traitIcon}\")");
+                        attsLua.AppendLine($"\t\tatt.displayIcon = surface.GetTextureID(\"{traitIcon}\")");
                     if (!string.IsNullOrEmpty(clientDesc))
-                        attsLua.AppendLine($"        att.description = {{[1] = {{t = \"{clientDesc}\", c = CustomizableWeaponry.textColors.POSITIVE}}}}");
-                    attsLua.AppendLine("    end");
+                        attsLua.AppendLine($"\t\tatt.description = {{[1] = {{t = \"{clientDesc}\", c = CustomizableWeaponry.textColors.POSITIVE}}}}");
+                    attsLua.AppendLine("\tend");
                 }
                 if (!string.IsNullOrEmpty(attachBody))
                 {
-                    attsLua.AppendLine("    function att:attachFunc()")
+                    attsLua.AppendLine()
+                        .AppendLine("\tfunction att:attachFunc()")
                         .AppendLine(attachBody)
-                        .AppendLine("    end")
-                        .AppendLine("    function att:detachFunc()")
+                        .AppendLine("\tend")
+                        .AppendLine()
+                        .AppendLine("\tfunction att:detachFunc()")
                         .AppendLine(detachBody)
-                        .AppendLine("    end");
+                        .AppendLine("\tend");
                 }
-                attsLua.AppendLine("    CustomizableWeaponry:registerAttachment(att)")
+                attsLua.AppendLine()
+                    .AppendLine("\tCustomizableWeaponry:registerAttachment(att)")
                     .AppendLine("end\n");
             }
 
@@ -331,38 +348,38 @@ public static partial class Cw25Lua
             var dexDetach = new StringBuilder();
             if (hasFastRel)
             {
-                dexAttach.AppendLine("        self._codDexterity = true")
-                    .AppendLine("        self._codFastReload = true")
-                    .AppendLine("        self._ReloadTime_Orig = self._ReloadTime_Orig or self.ReloadTime")
-                    .AppendLine("        self._ReloadHalt_Orig = self._ReloadHalt_Orig or self.ReloadHalt")
-                    .AppendLine($"        self.ReloadTime = {Num(fastRelTime)}")
-                    .Append($"        self.ReloadHalt = {Num(fastRelHalt)}");
-                dexDetach.AppendLine("        self._codDexterity = false")
-                    .AppendLine("        self._codFastReload = false")
-                    .AppendLine("        if self._ReloadTime_Orig then self.ReloadTime = self._ReloadTime_Orig end")
-                    .Append("        if self._ReloadHalt_Orig then self.ReloadHalt = self._ReloadHalt_Orig end");
+                dexAttach.AppendLine("\t\tself._codDexterity = true")
+                    .AppendLine("\t\tself._codFastReload = true")
+                    .AppendLine("\t\tself._ReloadTime_Orig = self._ReloadTime_Orig or self.ReloadTime")
+                    .AppendLine("\t\tself.ReloadHalt_Orig = self.ReloadHalt_Orig or self._ReloadHalt_Orig or self.ReloadHalt")
+                    .AppendLine($"\t\tself.ReloadTime = {Num(fastRelTime)}")
+                    .Append($"\t\tself.ReloadHalt = {Num(fastRelHalt)}");
+                dexDetach.AppendLine("\t\tself._codDexterity = false")
+                    .AppendLine("\t\tself._codFastReload = false")
+                    .AppendLine("\t\tif self._ReloadTime_Orig then self.ReloadTime = self._ReloadTime_Orig end")
+                    .Append("\t\tif self.ReloadHalt_Orig or self._ReloadHalt_Orig then self.ReloadHalt = self.ReloadHalt_Orig or self._ReloadHalt_Orig end");
             }
             if (hasFastRelEmpty)
             {
                 if (dexAttach.Length > 0) { dexAttach.AppendLine(); dexDetach.AppendLine(); }
-                dexAttach.AppendLine("        self._ReloadTime_Empty_Orig = self._ReloadTime_Empty_Orig or self.ReloadTime_Empty")
-                    .AppendLine("        self._ReloadHalt_Empty_Orig = self._ReloadHalt_Empty_Orig or self.ReloadHalt_Empty")
-                    .AppendLine($"        self.ReloadTime_Empty = {Num(fastEmptyTime)}")
-                    .Append($"        self.ReloadHalt_Empty = {Num(fastEmptyHalt)}");
-                dexDetach.AppendLine("        if self._ReloadTime_Empty_Orig then self.ReloadTime_Empty = self._ReloadTime_Empty_Orig end")
-                    .Append("        if self._ReloadHalt_Empty_Orig then self.ReloadHalt_Empty = self._ReloadHalt_Empty_Orig end");
+                dexAttach.AppendLine("\t\tself._ReloadTime_Empty_Orig = self._ReloadTime_Empty_Orig or self.ReloadTime_Empty")
+                    .AppendLine("\t\tself.ReloadHalt_Empty_Orig = self.ReloadHalt_Empty_Orig or self._ReloadHalt_Empty_Orig or self.ReloadHalt_Empty")
+                    .AppendLine($"\t\tself.ReloadTime_Empty = {Num(fastEmptyTime)}")
+                    .Append($"\t\tself.ReloadHalt_Empty = {Num(fastEmptyHalt)}");
+                dexDetach.AppendLine("\t\tif self._ReloadTime_Empty_Orig then self.ReloadTime_Empty = self._ReloadTime_Empty_Orig end")
+                    .Append("\t\tif self.ReloadHalt_Empty_Orig or self._ReloadHalt_Empty_Orig then self.ReloadHalt_Empty = self.ReloadHalt_Empty_Orig or self._ReloadHalt_Empty_Orig end");
             }
             if (hasFastRel || hasFastRelEmpty)
             {
-                dexAttach.AppendLine().Append("        if self.updateCodAnimations then self:updateCodAnimations() end");
-                dexDetach.AppendLine().Append("        if self.updateCodAnimations then self:updateCodAnimations() end");
+                dexAttach.AppendLine().Append("\t\tif self.updateCodAnimations then self:updateCodAnimations() end");
+                dexDetach.AppendLine().Append("\t\tif self.updateCodAnimations then self:updateCodAnimations() end");
             }
 
             var iw7Atts = weapon.CodStats is { Attachments: { Length: > 0 } list } && plan.Traits.IsIw7 ? list : null;
             if (iw7Atts is null || hasFastRel)
             {
                 EmitTrait($"att_{id}_perk_dexterity", "dexterity", "Dexterity", "Dexterity",
-                    hasFastRel ? "{}" : "{ReloadSpeedMult = 0.25}",
+                    hasFastRel ? "" : "{ReloadSpeedMult = 0.25}",
                     hasFastRel ? "Faster tactical & empty reload (Sleight of Hand)." : null,
                     dexAttach.ToString(), dexDetach.ToString(), codPerkAtts);
             }
@@ -371,16 +388,16 @@ public static partial class Cw25Lua
             {
                 bool Has(params string[] prefixes) => iw7Atts.Any(a => prefixes.Any(p => a.StartsWith(p, StringComparison.OrdinalIgnoreCase)));
                 var isEnergyWep = plan.Traits.IsEnergy;
-                const string ClipAttach = "        self:unloadWeapon()\n        local base = self.Primary.ClipSize_ORIG_REAL or self.Primary.ClipSize_Orig or self.Primary.ClipSize\n        local ext = math.Round(base * 1.5)\n        self.Primary.ClipSize = ext\n        self.Primary.ClipSize_Orig = ext";
-                const string FusionClipAttach = "        self.CodFusionMag = true\n        self:unloadWeapon()\n        local base = self.Primary.ClipSize_ORIG_REAL or self.Primary.ClipSize_Orig or self.Primary.ClipSize\n        local ext = math.Round(base * 1.2)\n        self.Primary.ClipSize = ext\n        self.Primary.ClipSize_Orig = ext";
-                const string ClipDetach = "        self:unloadWeapon()\n        local orig = self.Primary.ClipSize_ORIG_REAL or self.Primary.ClipSize_Orig\n        if orig then\n            self.Primary.ClipSize = orig\n            self.Primary.ClipSize_Orig = orig\n        end";
-                const string FusionClipDetach = "        self.CodFusionMag = nil\n        self:unloadWeapon()\n        local orig = self.Primary.ClipSize_ORIG_REAL or self.Primary.ClipSize_Orig\n        if orig then\n            self.Primary.ClipSize = orig\n            self.Primary.ClipSize_Orig = orig\n        end";
+                const string ClipAttach = "\t\tself:unloadWeapon()\n\t\tlocal base = self.Primary.ClipSize_ORIG_REAL or self.Primary.ClipSize_Orig or self.Primary.ClipSize\n\t\tlocal ext = math.Round(base * 1.5)\n\t\tself.Primary.ClipSize = ext\n\t\tself.Primary.ClipSize_Orig = ext";
+                const string FusionClipAttach = "\t\tself.CodFusionMag = true\n\t\tself:unloadWeapon()\n\t\tlocal base = self.Primary.ClipSize_ORIG_REAL or self.Primary.ClipSize_Orig or self.Primary.ClipSize\n\t\tlocal ext = math.Round(base * 1.2)\n\t\tself.Primary.ClipSize = ext\n\t\tself.Primary.ClipSize_Orig = ext";
+                const string ClipDetach = "\t\tself:unloadWeapon()\n\t\tlocal orig = self.Primary.ClipSize_ORIG_REAL or self.Primary.ClipSize_Orig\n\t\tif orig then\n\t\t\tself.Primary.ClipSize = orig\n\t\t\tself.Primary.ClipSize_Orig = orig\n\t\tend";
+                const string FusionClipDetach = "\t\tself.CodFusionMag = nil\n\t\tself:unloadWeapon()\n\t\tlocal orig = self.Primary.ClipSize_ORIG_REAL or self.Primary.ClipSize_Orig\n\t\tif orig then\n\t\t\tself.Primary.ClipSize = orig\n\t\t\tself.Primary.ClipSize_Orig = orig\n\t\tend";
 
                 if (iw7Atts.Contains("fmj", StringComparer.OrdinalIgnoreCase) || Has("mod_fmje"))
-                    EmitTrait($"att_{id}_ammo_fmj", "fmj", "FMJ", "FMJ", "{}",
+                    EmitTrait($"att_{id}_ammo_fmj", "fmj", "FMJ", "FMJ", "",
                         "Double bullet penetration.",
-                        "        self.PenMod_Orig = self.PenMod_Orig or self.PenMod or 1\n        self.PenMod = self.PenMod_Orig * 2\n        self.CanPenetrate = true",
-                        "        if self.PenMod_Orig then self.PenMod = self.PenMod_Orig end",
+                        "\t\tself.PenMod_Orig = self.PenMod_Orig or self.PenMod or 1\n\t\tself.PenMod = self.PenMod_Orig * 2\n\t\tself.CanPenetrate = true",
+                        "\t\tif self.PenMod_Orig then self.PenMod = self.PenMod_Orig end",
                         codAmmoAtts);
                 if (Has("highcal"))
                     EmitTrait($"att_{id}_ammo_highcal", "highcal",
@@ -388,31 +405,31 @@ public static partial class Cw25Lua
                         isEnergyWep ? "Faraday" : "Hollow Pt",
                         "{DamageMult = 0.12}",
                         "+35% Headshot damage.",
-                        "        self.CodHeadMult = 1.35", "        self.CodHeadMult = nil", codAmmoAtts);
+                        "\t\tself.CodHeadMult = 1.35", "\t\tself.CodHeadMult = nil", codAmmoAtts);
                 if (Has("reflect"))
-                    EmitTrait($"att_{id}_ammo_reflect", "reflect", "Ram Servo", "Ram Servo", "{}",
+                    EmitTrait($"att_{id}_ammo_reflect", "reflect", "Ram Servo", "Ram Servo", "",
                         "Energy shots ricochet off hard surfaces & x2 penetration.",
-                        "        self.RicochetMaxDot_Orig = self.RicochetMaxDot_Orig or self.RicochetMaxDot\n        self.RicochetMaxDot = 0.85\n        self.CanRicochet = true\n        self.PenMod_Orig = self.PenMod_Orig or self.PenMod or 1\n        self.PenMod = self.PenMod_Orig * 2",
-                        "        if self.RicochetMaxDot_Orig then self.RicochetMaxDot = self.RicochetMaxDot_Orig end\n        if self.PenMod_Orig then self.PenMod = self.PenMod_Orig end", codAmmoAtts);
+                        "\t\tself.RicochetMaxDot_Orig = self.RicochetMaxDot_Orig or self.RicochetMaxDot\n\t\tself.RicochetMaxDot = 0.85\n\t\tself.CanRicochet = true\n\t\tself.PenMod_Orig = self.PenMod_Orig or self.PenMod or 1\n\t\tself.PenMod = self.PenMod_Orig * 2",
+                        "\t\tif self.RicochetMaxDot_Orig then self.RicochetMaxDot = self.RicochetMaxDot_Orig end\n\t\tif self.PenMod_Orig then self.PenMod = self.PenMod_Orig end", codAmmoAtts);
                 if (Has("overclock"))
                     EmitTrait($"att_{id}_ammo_overclock", "overclock", "Overclock", "Overclock", "{DamageMult = 0.25}",
                         "3x energy penetration & increased damage.",
-                        "        self.PenMod_Orig = self.PenMod_Orig or self.PenMod or 1\n        self.PenMod = self.PenMod_Orig * 3",
-                        "        if self.PenMod_Orig then self.PenMod = self.PenMod_Orig end", codAmmoAtts);
+                        "\t\tself.PenMod_Orig = self.PenMod_Orig or self.PenMod or 1\n\t\tself.PenMod = self.PenMod_Orig * 3",
+                        "\t\tif self.PenMod_Orig then self.PenMod = self.PenMod_Orig end", codAmmoAtts);
 
                 if (iw7Atts.Contains("xmags", StringComparer.OrdinalIgnoreCase) || Has("xmags_"))
                     EmitTrait($"att_{id}_mag_xmags", "extmag", "Extended Mags", "Ext. Mags", "{ReloadSpeedMult = -0.05}",
                         "+50% Magazine capacity.", ClipAttach, ClipDetach, codMagAtts);
                 if (Has("xmagse", "mod_xmagse"))
-                    EmitTrait($"att_{id}_mag_fusion", "fusion", "Fusion Mag", "Fusion", "{}",
+                    EmitTrait($"att_{id}_mag_fusion", "fusion", "Fusion Mag", "Fusion", "",
                         "+20% Cell capacity & 3x faster automatic energy recharge.",
                         FusionClipAttach, FusionClipDetach, codMagAtts);
 
                 if (Has("fastaim"))
                     EmitTrait($"att_{id}_perk_quickdraw", "quickdraw", "Quickdraw", "Quickdraw", "{DrawSpeedMult = 0.2}",
                         "+35% Aim down sight speed.",
-                        "        if CLIENT then\n            self.ApproachSpeed_Orig = self.ApproachSpeed_Orig or self.ApproachSpeed\n            self.ApproachSpeed = self.ApproachSpeed_Orig * 1.35\n        end",
-                        "        if CLIENT and self.ApproachSpeed_Orig then self.ApproachSpeed = self.ApproachSpeed_Orig end", codPerkAtts);
+                        "\t\tif CLIENT then\n\t\t\tself.ApproachSpeed_Orig = self.ApproachSpeed_Orig or self.ApproachSpeed\n\t\t\tself.ApproachSpeed = self.ApproachSpeed_Orig * 1.35\n\t\tend",
+                        "\t\tif CLIENT and self.ApproachSpeed_Orig then self.ApproachSpeed = self.ApproachSpeed_Orig end", codPerkAtts);
                 if (Has("stock"))
                     EmitTrait($"att_{id}_perk_stock", "stock", "Stock", "Stock", "{VelocitySensitivityMult = -0.2}",
                         "+25% Movement speed while aiming.", "", "", codPerkAtts);
@@ -423,20 +440,20 @@ public static partial class Cw25Lua
                     EmitTrait($"att_{id}_perk_rifling", isEnergyWep ? "particleamp" : "rifled",
                         isEnergyWep ? "Particle Amp" : "Rifled Barrel",
                         isEnergyWep ? "Part. Amp" : "Rifled",
-                        "{}",
+                        "",
                         "+25% Effective damage range.",
-                        "        self.EffectiveRange_Orig = self.EffectiveRange_Orig or self.EffectiveRange or 1600\n        self.EffectiveRange = self.EffectiveRange_Orig * 1.25",
-                        "        if self.EffectiveRange_Orig then self.EffectiveRange = self.EffectiveRange_Orig end", codPerkAtts);
+                        "\t\tself.EffectiveRange_Orig = self.EffectiveRange_Orig or self.EffectiveRange or 1600\n\t\tself.EffectiveRange = self.EffectiveRange_Orig * 1.25",
+                        "\t\tif self.EffectiveRange_Orig then self.EffectiveRange = self.EffectiveRange_Orig end", codPerkAtts);
                 if (Has("cpu"))
                     EmitTrait($"att_{id}_perk_cpu", "cpu", "Ballistic CPU", "Bal. CPU", "{AimSpreadMult = -0.25, MaxSpreadIncMult = -0.2}",
                         "Stabilizes sniper sway and tightens aimed accuracy.",
-                        "        self.AimBreathingEnabled_Orig = self.AimBreathingEnabled\n        self.AimBreathingEnabled = false",
-                        "        self.AimBreathingEnabled = self.AimBreathingEnabled_Orig", codPerkAtts);
+                        "\t\tself.AimBreathingEnabled = false",
+                        "\t\tself:resetAimBreathingState()", codPerkAtts);
                 if (Has("firetypeauto"))
                     EmitTrait($"att_{id}_perk_autosear", "autofire", "Auto Sear", "Auto Sear", "{RecoilMult = 0.1}",
                         "Converts weapon to fully automatic fire.",
-                        "        self._codOrigAuto = self.Primary.Automatic\n        self._codOrigModes = self.FireModes\n        self.Primary.Automatic = true\n        self.FireModes = {\"auto\", \"semi\"}\n        if self.CycleFiremodes then self.FireMode = \"auto\" end",
-                        "        if self._codOrigAuto ~= nil then self.Primary.Automatic = self._codOrigAuto end\n        if self._codOrigModes then self.FireModes = self._codOrigModes end", codPerkAtts);
+                        "\t\tself._codOrigAuto = self.Primary.Automatic\n\t\tself._codOrigModes = self.FireModes\n\t\tself.Primary.Automatic = true\n\t\tself.FireModes = {\"auto\", \"semi\"}\n\t\tif self.CycleFiremodes then self.FireMode = \"auto\" end",
+                        "\t\tif self._codOrigAuto ~= nil then self.Primary.Automatic = self._codOrigAuto end\n\t\tif self._codOrigModes then self.FireModes = self._codOrigModes end", codPerkAtts);
                 if (Has("rof"))
                     EmitTrait($"att_{id}_perk_rof", "rof", "Rapid Fire", "Rapid Fire", "{FireDelayMult = -0.15, HipSpreadMult = 0.1}",
                         "Increased rate of fire.", "", "", codPerkAtts);
@@ -454,23 +471,23 @@ public static partial class Cw25Lua
                     "Faster ADS handling and weapon draw.", "", "", codPerkAtts);
                 EmitTrait($"att_{id}_perk_extmag", "extmag", "Extended Mags", "Ext. Mags", "{ReloadSpeedMult = -0.1}",
                     "Increases magazine capacity by 50%.",
-                    "        self:unloadWeapon()\n        local base = self.Primary.ClipSize_ORIG_REAL or self.Primary.ClipSize_Orig or self.Primary.ClipSize\n        local ext = math.Round(base * 1.5)\n        self.Primary.ClipSize = ext\n        self.Primary.ClipSize_Orig = ext",
-                    "        self:unloadWeapon()\n        local orig = self.Primary.ClipSize_ORIG_REAL or self.Primary.ClipSize_Orig\n        if orig then\n            self.Primary.ClipSize = orig\n            self.Primary.ClipSize_Orig = orig\n        end",
+                    "\t\tself:unloadWeapon()\n\t\tlocal base = self.Primary.ClipSize_ORIG_REAL or self.Primary.ClipSize_Orig or self.Primary.ClipSize\n\t\tlocal ext = math.Round(base * 1.5)\n\t\tself.Primary.ClipSize = ext\n\t\tself.Primary.ClipSize_Orig = ext",
+                    "\t\tself:unloadWeapon()\n\t\tlocal orig = self.Primary.ClipSize_ORIG_REAL or self.Primary.ClipSize_Orig\n\t\tif orig then\n\t\t\tself.Primary.ClipSize = orig\n\t\t\tself.Primary.ClipSize_Orig = orig\n\t\tend",
                     codPerkAtts);
                 EmitTrait($"att_{id}_perk_rifled", "rifled", "Rifled Barrel", "Rifled", "{AimSpreadMult = -0.1, HipSpreadMult = 0.05}",
                     "+25% Effective damage range.",
-                    "        self.EffectiveRange_Orig = self.EffectiveRange_Orig or self.EffectiveRange or 1600\n        self.EffectiveRange = self.EffectiveRange_Orig * 1.25\n        if self.DamageFallOff then\n            self.DamageFallOff_Orig = self.DamageFallOff_Orig or self.DamageFallOff\n            self.DamageFallOff = self.DamageFallOff_Orig * 0.85\n        end",
-                    "        if self.EffectiveRange_Orig then self.EffectiveRange = self.EffectiveRange_Orig end\n        if self.DamageFallOff_Orig then self.DamageFallOff = self.DamageFallOff_Orig end",
+                    "\t\tself.EffectiveRange_Orig = self.EffectiveRange_Orig or self.EffectiveRange or 1600\n\t\tself.EffectiveRange = self.EffectiveRange_Orig * 1.25\n\t\tif self.DamageFallOff then\n\t\t\tself.DamageFallOff_Orig = self.DamageFallOff_Orig or self.DamageFallOff\n\t\t\tself.DamageFallOff = self.DamageFallOff_Orig * 0.85\n\t\tend",
+                    "\t\tif self.EffectiveRange_Orig then self.EffectiveRange = self.EffectiveRange_Orig end\n\t\tif self.DamageFallOff_Orig then self.DamageFallOff = self.DamageFallOff_Orig end",
                     codPerkAtts);
                 EmitTrait($"att_{id}_ammo_fmj", "fmj", "FMJ", "FMJ", "{DamageMult = 0.05, RecoilMult = 0.06}",
                     "+75% Material penetration power.",
-                    "        self.PenMod_Orig = self.PenMod_Orig or self.PenMod or 1\n        self.PenMod = self.PenMod_Orig * 1.75\n        self.CanPenetrate = true",
-                    "        if self.PenMod_Orig then self.PenMod = self.PenMod_Orig end",
+                    "\t\tself.PenMod_Orig = self.PenMod_Orig or self.PenMod or 1\n\t\tself.PenMod = self.PenMod_Orig * 1.75\n\t\tself.CanPenetrate = true",
+                    "\t\tif self.PenMod_Orig then self.PenMod = self.PenMod_Orig end",
                     codAmmoAtts);
                 EmitTrait($"att_{id}_ammo_hollowpoint", "hollowpoint", "Faraday Slug", "Faraday", "{DamageMult = 0.12, RecoilMult = 0.1}",
                     "Increased ballistic lethality at close-mid range.",
-                    "        self.EffectiveRange_Orig = self.EffectiveRange_Orig or self.EffectiveRange or 1600\n        self.EffectiveRange = self.EffectiveRange_Orig * 0.9",
-                    "        if self.EffectiveRange_Orig then self.EffectiveRange = self.EffectiveRange_Orig end",
+                    "\t\tself.EffectiveRange_Orig = self.EffectiveRange_Orig or self.EffectiveRange or 1600\n\t\tself.EffectiveRange = self.EffectiveRange_Orig * 0.9",
+                    "\t\tif self.EffectiveRange_Orig then self.EffectiveRange = self.EffectiveRange_Orig end",
                     codAmmoAtts);
             }
         }
@@ -481,37 +498,41 @@ public static partial class Cw25Lua
         {
             var ugblAttName = ugbl.AttachmentName;
             attsLua.AppendLine("do")
-                .AppendLine("    local att = {}")
-                .AppendLine($"    att.name = \"{ugblAttName}\"")
-                .AppendLine("    att.displayName = \"Integrated 40MM GL\"")
-                .AppendLine("    att.displayNameShort = \"40MM GL\"")
-                .AppendLine("    att.isGrenadeLauncher = true")
-                .AppendLine("    att.isBG = true")
-                .AppendLine("    if CLIENT then")
-                .AppendLine("        att.displayIcon = surface.GetTextureID(\"atts/m203\")")
-                .AppendLine("        att.description = {")
-                .AppendLine("            [1] = {t = \"Built-in 40MM underbarrel grenade launcher.\", c = CustomizableWeaponry.textColors.POSITIVE},")
-                .AppendLine("            [2] = {t = \"Press [E + RMB] to toggle GL mode. Tap slot key to cycle 40MM HE / Buckshot / Smoke.\", c = CustomizableWeaponry.textColors.POSITIVE}")
-                .AppendLine("        }")
-                .AppendLine("    end")
-                .AppendLine("    function att:attachFunc()")
-                .AppendLine("        self.ActiveAttachments = self.ActiveAttachments or {}")
-                .AppendLine("        self.ActiveAttachments[\"md_m203\"] = true")
-                .AppendLine("    end")
-                .AppendLine("    function att:detachFunc()")
-                .AppendLine("        self.ActiveAttachments = self.ActiveAttachments or {}")
-                .AppendLine($"        self.ActiveAttachments[\"{ugblAttName}\"] = true")
-                .AppendLine("        self.ActiveAttachments[\"md_m203\"] = true")
-                .AppendLine("        if self.Attachments then")
-                .AppendLine("            for _, cat in pairs(self.Attachments) do")
-                .AppendLine($"                if cat.atts and cat.atts[1] == \"{ugblAttName}\" then cat.last = 1 end")
-                .AppendLine("            end")
-                .AppendLine("        end")
-                .AppendLine("        if SERVER and CustomizableWeaponry and CustomizableWeaponry.grenadeTypes and CustomizableWeaponry.grenadeTypes.cycleGrenades then")
-                .AppendLine("            CustomizableWeaponry.grenadeTypes.cycleGrenades(self)")
-                .AppendLine("        end")
-                .AppendLine("    end")
-                .AppendLine("    CustomizableWeaponry:registerAttachment(att)")
+                .AppendLine("\tlocal att = {}")
+                .AppendLine($"\tatt.name = \"{ugblAttName}\"")
+                .AppendLine("\tatt.displayName = \"Integrated 40MM GL\"")
+                .AppendLine("\tatt.displayNameShort = \"40MM GL\"")
+                .AppendLine("\tatt.isGrenadeLauncher = true")
+                .AppendLine("\tatt.isBG = true")
+                .AppendLine()
+                .AppendLine("\tif CLIENT then")
+                .AppendLine("\t\tatt.displayIcon = surface.GetTextureID(\"atts/m203\")")
+                .AppendLine("\t\tatt.description = {")
+                .AppendLine("\t\t\t[1] = {t = \"Built-in 40MM underbarrel grenade launcher.\", c = CustomizableWeaponry.textColors.POSITIVE},")
+                .AppendLine("\t\t\t[2] = {t = \"Press [E + RMB] to toggle GL mode. Tap slot key to cycle 40MM HE / Buckshot / Smoke.\", c = CustomizableWeaponry.textColors.POSITIVE}")
+                .AppendLine("\t\t}")
+                .AppendLine("\tend")
+                .AppendLine()
+                .AppendLine("\tfunction att:attachFunc()")
+                .AppendLine("\t\tself.ActiveAttachments = self.ActiveAttachments or {}")
+                .AppendLine("\t\tself.ActiveAttachments[\"md_m203\"] = true")
+                .AppendLine("\tend")
+                .AppendLine()
+                .AppendLine("\tfunction att:detachFunc()")
+                .AppendLine("\t\tself.ActiveAttachments = self.ActiveAttachments or {}")
+                .AppendLine($"\t\tself.ActiveAttachments[\"{ugblAttName}\"] = true")
+                .AppendLine("\t\tself.ActiveAttachments[\"md_m203\"] = true")
+                .AppendLine("\t\tif self.Attachments then")
+                .AppendLine("\t\t\tfor _, cat in pairs(self.Attachments) do")
+                .AppendLine($"\t\t\t\tif cat.atts and cat.atts[1] == \"{ugblAttName}\" then cat.last = 1 end")
+                .AppendLine("\t\t\tend")
+                .AppendLine("\t\tend")
+                .AppendLine("\t\tif SERVER and CustomizableWeaponry and CustomizableWeaponry.grenadeTypes and CustomizableWeaponry.grenadeTypes.cycleGrenades then")
+                .AppendLine("\t\t\tCustomizableWeaponry.grenadeTypes.cycleGrenades(self)")
+                .AppendLine("\t\tend")
+                .AppendLine("\tend")
+                .AppendLine()
+                .AppendLine("\tCustomizableWeaponry:registerAttachment(att)")
                 .AppendLine("end\n");
             slots.Add(("40MM", [ugblAttName], null));
         }
@@ -534,41 +555,45 @@ public static partial class Cw25Lua
             var akDisplay = isShoot ? "Akimbo" : "Dual Shock Batons";
             var akShort = isShoot ? "Akimbo" : "Batons";
             attsLua.AppendLine("do")
-                .AppendLine("    local att = {}")
-                .AppendLine($"    att.name = \"{akimboAttName}\"")
-                .AppendLine($"    att.displayName = \"{akDisplay}\"")
-                .AppendLine($"    att.displayNameShort = \"{akShort}\"")
-                .AppendLine("    att.isBG = true")
-                .AppendLine("    if CLIENT then");
+                .AppendLine("\tlocal att = {}")
+                .AppendLine($"\tatt.name = \"{akimboAttName}\"")
+                .AppendLine($"\tatt.displayName = \"{akDisplay}\"")
+                .AppendLine($"\tatt.displayNameShort = \"{akShort}\"")
+                .AppendLine("\tatt.isBG = true")
+                .AppendLine()
+                .AppendLine("\tif CLIENT then");
             if (akIcon is not null)
-                attsLua.AppendLine($"        att.displayIcon = surface.GetTextureID(\"{akIcon}\")");
+                attsLua.AppendLine($"\t\tatt.displayIcon = surface.GetTextureID(\"{akIcon}\")");
             if (isShoot)
             {
                 var line1 = akimbo.IsIdenticalPair
                     ? "Equips a second weapon for dual-wield Akimbo fire (original IW7 animations)."
                     : "Splits into dual-wield full-auto pistols (original IW7 models & anims).";
-                attsLua.AppendLine("        att.description = {")
-                    .AppendLine($"            [1] = {{t = \"{line1}\", c = CustomizableWeaponry.textColors.POSITIVE}},")
-                    .AppendLine("            [2] = {t = \"Doubles magazine capacity. LMB fires left, RMB fires right.\", c = CustomizableWeaponry.textColors.POSITIVE},")
-                    .AppendLine("            [3] = {t = \"Disables aiming down sights and optic/muzzle attachments.\", c = CustomizableWeaponry.textColors.NEGATIVE}")
-                    .AppendLine("        }");
+                attsLua.AppendLine("\t\tatt.description = {")
+                    .AppendLine($"\t\t\t[1] = {{t = \"{line1}\", c = CustomizableWeaponry.textColors.POSITIVE}},")
+                    .AppendLine("\t\t\t[2] = {t = \"Doubles magazine capacity. LMB fires left, RMB fires right.\", c = CustomizableWeaponry.textColors.POSITIVE},")
+                    .AppendLine("\t\t\t[3] = {t = \"Disables aiming down sights and optic/muzzle attachments.\", c = CustomizableWeaponry.textColors.NEGATIVE}")
+                    .AppendLine("\t\t}");
             }
             else
             {
-                attsLua.AppendLine("        att.description = {")
-                    .AppendLine("            [1] = {t = \"Splits into dual electric shock batons (original IW7 melee mode).\", c = CustomizableWeaponry.textColors.POSITIVE},")
-                    .AppendLine("            [2] = {t = \"LMB swings left baton, RMB swings right baton (85 shock damage).\", c = CustomizableWeaponry.textColors.POSITIVE},")
-                    .AppendLine("            [3] = {t = \"Disables shooting, aiming down sights, and optic/muzzle attachments.\", c = CustomizableWeaponry.textColors.NEGATIVE}")
-                    .AppendLine("        }");
+                attsLua.AppendLine("\t\tatt.description = {")
+                    .AppendLine("\t\t\t[1] = {t = \"Splits into dual electric shock batons (original IW7 melee mode).\", c = CustomizableWeaponry.textColors.POSITIVE},")
+                    .AppendLine("\t\t\t[2] = {t = \"LMB swings left baton, RMB swings right baton (85 shock damage).\", c = CustomizableWeaponry.textColors.POSITIVE},")
+                    .AppendLine("\t\t\t[3] = {t = \"Disables shooting, aiming down sights, and optic/muzzle attachments.\", c = CustomizableWeaponry.textColors.NEGATIVE}")
+                    .AppendLine("\t\t}");
             }
-            attsLua.AppendLine("    end")
-                .AppendLine("    function att:attachFunc()")
-                .AppendLine("        if self.enableCodAkimbo then self:enableCodAkimbo() end")
-                .AppendLine("    end")
-                .AppendLine("    function att:detachFunc()")
-                .AppendLine("        if self.disableCodAkimbo then self:disableCodAkimbo() end")
-                .AppendLine("    end")
-                .AppendLine("    CustomizableWeaponry:registerAttachment(att)")
+            attsLua.AppendLine("\tend")
+                .AppendLine()
+                .AppendLine("\tfunction att:attachFunc()")
+                .AppendLine("\t\tif self.enableCodAkimbo then self:enableCodAkimbo() end")
+                .AppendLine("\tend")
+                .AppendLine()
+                .AppendLine("\tfunction att:detachFunc()")
+                .AppendLine("\t\tif self.disableCodAkimbo then self:disableCodAkimbo() end")
+                .AppendLine("\tend")
+                .AppendLine()
+                .AppendLine("\tCustomizableWeaponry:registerAttachment(att)")
                 .AppendLine("end\n");
             slots.Add(("Conversion", [akimboAttName], null));
         }
@@ -591,8 +616,7 @@ public static partial class Cw25Lua
         var traits = plan.Traits;
         var useEnergyMuzzle = traits.IsEnergy || traits.IsPlasmaLauncher;
         var particleInit = weapon.ParticlePcf is { Length: > 0 } pcf
-            ? $"\n_G._codCw25PcfBase = _G._codCw25PcfBase or {{}}\nif not _G._codCw25PcfBase[\"{pcf}\"] then\n    _G._codCw25PcfBase[\"{pcf}\"] = true\n    game.AddParticles(\"{pcf}\")\n    PrecacheParticleSystem(\"{CodParticleGenerator.MuzzleUnsuppressed}\")\n    PrecacheParticleSystem(\"{CodParticleGenerator.MuzzleSuppressed}\")\nend\n"
-                + (useEnergyMuzzle ? "if not _G._codCw25PcfEnergy then\n    _G._codCw25PcfEnergy = true\n    PrecacheParticleSystem(\"" + CodParticleGenerator.MuzzleEnergy + "\")\n    PrecacheParticleSystem(\"" + CodParticleGenerator.MuzzleEnergySuppressed + "\")\nend\n" : "")
+            ? $"\nif CodCw25Runtime and CodCw25Runtime.PrecacheMuzzleParticles then\n\tCodCw25Runtime.PrecacheMuzzleParticles(\"{pcf}\"{(useEnergyMuzzle ? ", true" : "")})\nend\n"
             : "";
         var muzzleUnsupp = weapon.ParticlePcf is { Length: > 0 }
             ? (useEnergyMuzzle ? CodParticleGenerator.MuzzleEnergy : CodParticleGenerator.MuzzleUnsuppressed)
@@ -601,7 +625,7 @@ public static partial class Cw25Lua
             ? (useEnergyMuzzle ? CodParticleGenerator.MuzzleEnergySuppressed : CodParticleGenerator.MuzzleSuppressed)
             : "muzzleflash_suppressed";
         var selectIconLines = weapon.SelectIcon is { Length: > 0 } selIcon
-            ? $"\n    SWEP.SelectIcon = surface.GetTextureID(\"{selIcon}\")\n    killicon.Add(\"{plan.ClassName}\", \"{selIcon}\", Color(255, 80, 0, 150))"
+            ? $"\n\tSWEP.SelectIcon = surface.GetTextureID(\"{selIcon}\")\n\tkillicon.Add(\"{plan.ClassName}\", \"{selIcon}\", Color(255, 80, 0, 150))"
             : "";
 
         var wmCenter = weapon.WmCenter ?? new Vector3(10, 0, -2);
@@ -612,20 +636,23 @@ public static partial class Cw25Lua
         var m203Pos = weapon.M203Sight?.Pos ?? ironPos;
         var m203Ang = weapon.M203Sight?.Ang ?? ironAng;
         var m203PosLines = weapon.IntegratedM203
-            ? $"    SWEP.M203Pos = {Vec(m203Pos)}\n    SWEP.M203Ang = {Vec(m203Ang)}\n"
+            ? $"\tSWEP.M203Pos = {Vec(m203Pos)}\n\tSWEP.M203Ang = {Vec(m203Ang)}\n"
+            : "";
+        var posDepsBlock = posDeps.Length > 0
+            ? $"\n\tSWEP.AttachmentPosDependency = {{\n{posDeps}\t}}\n"
             : "";
         var laserPosLines = weapon.RailLaserBodygroupIndex is not null && (weapon.HasLaserTop || weapon.HasLaserSide)
-            ? "\n    SWEP.LaserPosAdjust = Vector(0, 0, 0)\n    SWEP.LaserAngAdjust = Angle(0, 0, 0)\n"
+            ? "\n\tSWEP.LaserPosAdjust = Vector(0, 0, 0)\n\tSWEP.LaserAngAdjust = Angle(0, 0, 0)\n"
             : "";
         var sightBgLine = weapon.SightBodygroupIndex is { } bgIdx
             ? $"SWEP.SightBGs = {{main = {bgIdx}, regular = 0, none = {plan.SightBgOff}}}\n"
             : "";
-        var ironsightFovLine = weapon.CodStats?.AdsZoomFov is > 0 and var zf
-            ? $"\nSWEP.IronsightFOVOffset = {Num(Math.Clamp(65f - zf, 5f, 25f))}"
+        var zoomAmountLine = weapon.CodStats?.AdsZoomFov is > 0 and var zf
+            ? $"\n\tSWEP.ZoomAmount = {Num(Math.Clamp(65f - zf, 5f, 25f))}"
             : "";
         var clumpSpreadLine = plan.ClumpSpread is { } cs ? $"\nSWEP.ClumpSpread = {Num(cs)}" : "";
         var ballisticsLines = plan.Ballistics is { } bal
-            ? $"\nSWEP.MuzzleVelocity = {bal.Velocity}\nSWEP.MuzzleVelocityConverted = {Num(bal.Velocity * 39.37f)}\nSWEP.BulletDrag = {bal.Drag.ToString("0.######", CultureInfo.InvariantCulture)}"
+            ? $"SWEP.MuzzleVelocity = {bal.Velocity} -- in meter/s\nSWEP.BulletDrag = {bal.Drag.ToString("0.######", CultureInfo.InvariantCulture)}\n"
             : "";
 
         var codFlags = new StringBuilder();
@@ -637,8 +664,8 @@ public static partial class Cw25Lua
         }
 
         var shellConfigLines = plan.NoShells
-            ? "\nSWEP.NoShells = true"
-            : $"\nSWEP.Shell = \"{plan.ShellKind}\"" + (plan.ShellDelay > 0f ? $"\nSWEP.ShellDelay = {Num(plan.ShellDelay)}" : "");
+            ? "\n\tSWEP.NoShells = true"
+            : $"\n\tSWEP.Shell = \"{plan.ShellKind}\"" + (plan.ShellDelay > 0f ? $"\n\tSWEP.ShellDelay = {Num(plan.ShellDelay)}" : "");
         var effectiveRangeLines = plan.EffectiveRange is { } er
             ? $"\nSWEP.EffectiveRange = {Num(er.RangeInches)}\nSWEP.DamageFallOff = {Num(er.FallOff)}"
             : "";
@@ -652,6 +679,7 @@ public static partial class Cw25Lua
             ("__RUNTIME_VERSION__", Cw25Runtime.Version.ToString(CultureInfo.InvariantCulture)),
             ("__PRINT_NAME__", MwBaseLua.LuaString(plan.PrintName)),
             ("__USE_HANDS__", weapon.IncludeHands ? "false" : "true"),
+            ("__ZOOM_AMOUNT_LINE__", zoomAmountLine),
             ("__SELECT_ICON_LINES__", selectIconLines),
             ("__MUZZLE_UNSUPP__", muzzleUnsupp),
             ("__MUZZLE_SUPP__", muzzleSupp),
@@ -664,7 +692,7 @@ public static partial class Cw25Lua
             ("__M203_POS_LINES__", m203PosLines),
             ("__OPTIC_POS_LINES__", BuildOpticPositions(weapon.OpticSights)),
             ("__ATTACHMENT_MODELS__", attachmentModels),
-            ("__POS_DEPS__", posDeps),
+            ("__POS_DEPS_BLOCK__", posDepsBlock),
             ("__LASER_POS_LINES__", laserPosLines),
             ("__BACKUP_SIGHTS__", BuildBackupSights(weapon.BackupSights)),
             ("__SIGHT_BG_LINE__", sightBgLine),
@@ -680,7 +708,6 @@ public static partial class Cw25Lua
             ("__SUBCATEGORY__", MwBaseLua.LuaString(plan.SubCategory)),
             ("__AUTHOR__", MwBaseLua.LuaString(plan.Author)),
             ("__INSTRUCTIONS__", MwBaseLua.LuaString(plan.Instructions)),
-            ("__IRONSIGHT_FOV_LINE__", ironsightFovLine),
             ("__VIEW_MODEL__", MwBaseLua.LuaString(weapon.ViewModel)),
             ("__CLIP_SIZE__", plan.ClipSize.ToString(CultureInfo.InvariantCulture)),
             ("__AUTOMATIC__", plan.Automatic ? "true" : "false"),
@@ -716,112 +743,127 @@ public static partial class Cw25Lua
         return result.Replace("\r\n", "\n", StringComparison.Ordinal);
     }
 
+    private static readonly HashSet<string> LuaKeywords = new(StringComparer.Ordinal)
+    {
+        "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if",
+        "in", "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
+    };
+
+    private static string LuaTableKey(string key)
+    {
+        if (key.Length > 0 && !LuaKeywords.Contains(key)
+            && (char.IsAsciiLetter(key[0]) || key[0] == '_')
+            && key.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
+            return key;
+        return $"[\"{MwBaseLua.LuaString(key)}\"]";
+    }
+
     private static string BuildCodFeaturesLua(Cw25Weapon weapon, Cw25WeaponPlan plan)
     {
         var sb = new StringBuilder("SWEP.CodFeatures = {\n");
 
         if (weapon.SightBodygroupIndex is { } sightBg)
-            sb.AppendLine($"    sightBg = {sightBg},");
+            sb.AppendLine($"\tsightBg = {sightBg},");
         if (plan.SightBgOff != 1)
-            sb.AppendLine($"    sightBgOff = {plan.SightBgOff},");
+            sb.AppendLine($"\tsightBgOff = {plan.SightBgOff},");
         if (plan.RotaryBarrelBone is { Length: > 0 } barrelBone)
-            sb.AppendLine($"    rotaryBarrel = {{bone = \"{MwBaseLua.LuaString(barrelBone)}\", maxSpeed = 1080, decay = 2.4}},");
+            sb.AppendLine($"\trotaryBarrel = {{bone = \"{MwBaseLua.LuaString(barrelBone)}\", minSpeed = 360, maxSpeed = 1440, decay = 0.75, rampPerShot = 0.125, minDelayMult = 0.62, holdTime = 0.22}},");
         if (plan.DefaultOptic is { } defOpt)
-            sb.AppendLine($"    defaultOptic = \"{MwBaseLua.LuaString(defOpt)}\",");
+            sb.AppendLine($"\tdefaultOptic = \"{MwBaseLua.LuaString(defOpt)}\",");
         if (weapon.IronReticle)
-            sb.AppendLine("    ironReticle = true,");
+            sb.AppendLine("\tironReticle = true,");
         if (plan.Traits.IsLongshotHybrid)
-            sb.AppendLine("    proteusHybrid = true,");
+            sb.AppendLine("\tproteusHybrid = true,");
         if (plan.ShotgunReload is not null)
-            sb.AppendLine("    shotgunReload = true,");
+            sb.AppendLine("\tshotgunReload = true,");
         if (plan.EffectiveRange is { } er)
-            sb.AppendLine($"    effectiveRange = {{range = {Num(er.RangeInches)}, fallOff = {Num(er.FallOff)}}},");
+            sb.AppendLine($"\teffectiveRange = {{range = {Num(er.RangeInches)}, fallOff = {Num(er.FallOff)}}},");
         if (plan.AdsCharge is { } chg)
-            sb.AppendLine($"    adsCharge = {{chargeTime = {Num(chg.ChargeTime)}, maxMult = {Num(chg.MaxDamageMult)}}},");
+            sb.AppendLine($"\tadsCharge = {{chargeTime = {Num(chg.ChargeTime)}, maxMult = {Num(chg.MaxDamageMult)}}},");
         if (plan.Rechamber is { } rc)
-            sb.AppendLine($"    rechamber = {{seq = \"{MwBaseLua.LuaString(rc.Sequence)}\", delay = {Num(rc.Delay)}, rate = {Num(rc.Rate)}}},");
+            sb.AppendLine($"\trechamber = {{seq = \"{MwBaseLua.LuaString(rc.Sequence)}\", delay = {Num(rc.Delay)}, rate = {Num(rc.Rate)}}},");
         if (plan.Launcher is { } lch)
-            sb.AppendLine($"    launcher = {{kind = \"{lch.Kind}\", radius = {lch.BlastRadius}, reserve = {lch.ReserveGive}, twoStageReload = {(lch.TwoStageReload ? "true" : "false")}}},");
+            sb.AppendLine($"\tlauncher = {{kind = \"{lch.Kind}\", radius = {lch.BlastRadius}, reserve = {lch.ReserveGive}, twoStageReload = {(lch.TwoStageReload ? "true" : "false")}}},");
 
         if (plan.Ugbl is { } ugbl)
         {
-            sb.AppendLine("    ugbl = {")
-                .AppendLine($"        att = \"{MwBaseLua.LuaString(ugbl.AttachmentName)}\",")
-                .AppendLine($"        seat = {Num(ugbl.SeatTime)},")
-                .AppendLine($"        halt = {Num(ugbl.HaltTime)},")
-                .AppendLine($"        idle = \"{ugbl.IdleSeq}\",")
-                .AppendLine($"        draw = \"{ugbl.DrawSeq}\",")
-                .AppendLine($"        holster = \"{ugbl.HolsterSeq}\",")
-                .AppendLine($"        toGl = \"{ugbl.ToGlSeq}\",")
-                .AppendLine($"        fromGl = \"{ugbl.FromGlSeq}\",");
+            sb.AppendLine("\tugbl = {")
+                .AppendLine($"\t\tatt = \"{MwBaseLua.LuaString(ugbl.AttachmentName)}\",")
+                .AppendLine($"\t\tseat = {Num(ugbl.SeatTime)},")
+                .AppendLine($"\t\thalt = {Num(ugbl.HaltTime)},")
+                .AppendLine($"\t\tidle = \"{ugbl.IdleSeq}\",")
+                .AppendLine($"\t\tdraw = \"{ugbl.DrawSeq}\",")
+                .AppendLine($"\t\tholster = \"{ugbl.HolsterSeq}\",")
+                .AppendLine($"\t\ttoGl = \"{ugbl.ToGlSeq}\",")
+                .AppendLine($"\t\tfromGl = \"{ugbl.FromGlSeq}\",");
             if (ugbl.ReloadSounds.Count > 0)
             {
-                sb.AppendLine("        sounds = {");
+                sb.AppendLine("\t\tsounds = {");
                 for (var i = 0; i < ugbl.ReloadSounds.Count; i++)
-                    sb.AppendLine($"            [{i + 1}] = {{time = {Num(ugbl.ReloadSounds[i].Time)}, sound = \"{MwBaseLua.LuaString(ugbl.ReloadSounds[i].Sound)}\"}},");
-                sb.AppendLine("        },");
+                    sb.AppendLine($"\t\t\t[{i + 1}] = {{time = {Num(ugbl.ReloadSounds[i].Time)}, sound = \"{MwBaseLua.LuaString(ugbl.ReloadSounds[i].Sound)}\"}},");
+                sb.AppendLine("\t\t},");
             }
-            sb.AppendLine("    },");
+            sb.AppendLine("\t},");
         }
 
         if (plan.Akimbo is { } ak)
         {
             var hasFast = ak.Sequences.ContainsKey("akimbo_reload_fast");
             var hasRecham = ak.Sequences.ContainsKey("akimbo_rechamber_l") && ak.Sequences.ContainsKey("akimbo_rechamber_r");
-            sb.AppendLine("    akimbo = {")
-                .AppendLine($"        vm = \"{MwBaseLua.LuaString(ak.ViewModel)}\",")
-                .AppendLine($"        mode = \"{ak.Mode}\",")
-                .AppendLine($"        reloadTime = {Num(ak.ReloadTime)},")
-                .AppendLine($"        reloadHalt = {Num(ak.ReloadHalt)},")
-                .AppendLine($"        fireDelay = {Num(plan.FireDelay)},")
-                .AppendLine($"        hasFastReload = {(hasFast ? "true" : "false")},")
-                .AppendLine($"        hasRechamber = {(hasRecham ? "true" : "false")},")
-                .AppendLine($"        hasSwitch = {(ak.HasSwitchAnim ? "true" : "false")},")
-                .AppendLine($"        switchDur = {Num(ak.SwitchDuration)},")
-                .AppendLine("    },");
+            sb.AppendLine("\takimbo = {")
+                .AppendLine($"\t\tvm = \"{MwBaseLua.LuaString(ak.ViewModel)}\",")
+                .AppendLine($"\t\tmode = \"{ak.Mode}\",")
+                .AppendLine($"\t\treloadTime = {Num(ak.ReloadTime)},")
+                .AppendLine($"\t\treloadHalt = {Num(ak.ReloadHalt)},")
+                .AppendLine($"\t\tfireDelay = {Num(plan.FireDelay)},")
+                .AppendLine($"\t\thasFastReload = {(hasFast ? "true" : "false")},")
+                .AppendLine($"\t\thasRechamber = {(hasRecham ? "true" : "false")},")
+                .AppendLine($"\t\thasSwitch = {(ak.HasSwitchAnim ? "true" : "false")},")
+                .AppendLine($"\t\tswitchDur = {Num(ak.SwitchDuration)},")
+                .AppendLine("\t},");
         }
 
         if (plan.AltMode is { } alt)
         {
-            sb.AppendLine("    altMode = {")
-                .AppendLine($"        kind = \"{alt.Kind}\",");
-            if (alt.ToSeq is not null) sb.AppendLine($"        toSeq = \"{alt.ToSeq}\",");
-            if (alt.FromSeq is not null) sb.AppendLine($"        fromSeq = \"{alt.FromSeq}\",");
-            sb.AppendLine($"        toDur = {Num(alt.ToDuration)},")
-                .AppendLine($"        fromDur = {Num(alt.FromDuration)},");
-            if (alt.FireDelay is { } fd) sb.AppendLine($"        fireDelay = {Num(fd)},");
-            if (alt.Damage is { } dmg) sb.AppendLine($"        damage = {dmg},");
-            if (alt.Shots is { } sh) sb.AppendLine($"        shots = {sh},");
-            if (alt.HipSpread is { } hs) sb.AppendLine($"        hipSpread = {Num(hs)},");
-            if (alt.AimSpread is { } aSp) sb.AppendLine($"        aimSpread = {Num(aSp)},");
-            if (alt.ClumpSpread is { } cSp) sb.AppendLine($"        clumpSpread = {Num(cSp)},");
-            if (alt.Recoil is { } rec) sb.AppendLine($"        recoil = {Num(rec)},");
-            if (alt.RangeMult is { } rm) sb.AppendLine($"        rangeMult = {Num(rm)},");
-            if (alt.Automatic is { } auto) sb.AppendLine($"        automatic = {(auto ? "true" : "false")},");
-            if (alt.DisableRechamber) sb.AppendLine("        disableRechamber = true,");
+            sb.AppendLine("\taltMode = {")
+                .AppendLine($"\t\tkind = \"{alt.Kind}\",");
+            if (alt.ToSeq is not null) sb.AppendLine($"\t\ttoSeq = \"{alt.ToSeq}\",");
+            if (alt.FromSeq is not null) sb.AppendLine($"\t\tfromSeq = \"{alt.FromSeq}\",");
+            sb.AppendLine($"\t\ttoDur = {Num(alt.ToDuration)},")
+                .AppendLine($"\t\tfromDur = {Num(alt.FromDuration)},");
+            if (alt.FireDelay is { } fd) sb.AppendLine($"\t\tfireDelay = {Num(fd)},");
+            if (alt.Damage is { } dmg) sb.AppendLine($"\t\tdamage = {dmg},");
+            if (alt.Shots is { } sh) sb.AppendLine($"\t\tshots = {sh},");
+            if (alt.HipSpread is { } hs) sb.AppendLine($"\t\thipSpread = {Num(hs)},");
+            if (alt.AimSpread is { } aSp) sb.AppendLine($"\t\taimSpread = {Num(aSp)},");
+            if (alt.ClumpSpread is { } cSp) sb.AppendLine($"\t\tclumpSpread = {Num(cSp)},");
+            if (alt.Recoil is { } rec) sb.AppendLine($"\t\trecoil = {Num(rec)},");
+            if (alt.RangeMult is { } rm) sb.AppendLine($"\t\trangeMult = {Num(rm)},");
+            if (alt.Automatic is { } auto) sb.AppendLine($"\t\tautomatic = {(auto ? "true" : "false")},");
+            if (alt.DisableRechamber) sb.AppendLine("\t\tdisableRechamber = true,");
             if (alt.FireModes is { Count: > 0 } modes)
-                sb.AppendLine($"        fireModes = {{{string.Join(", ", modes.Select(m => $"\"{m}\""))}}},");
+                sb.AppendLine($"\t\tfireModes = {{{string.Join(", ", modes.Select(m => $"\"{m}\""))}}},");
             if (alt.AltSight is { } altSight)
             {
-                sb.AppendLine($"        sightPos = {Vec(altSight.Pos)},")
-                    .AppendLine($"        sightAng = {Vec(altSight.Ang)},");
+                sb.AppendLine($"\t\tsightPos = {Vec(altSight.Pos)},")
+                    .AppendLine($"\t\tsightAng = {Vec(altSight.Ang)},");
             }
             if (alt.AltAnims is { Count: > 0 } altAnims)
-                AppendAnimDict(sb, "        anims", altAnims);
-            sb.AppendLine("    },");
+                AppendAnimDict(sb, "\t\tanims", altAnims);
+            sb.AppendLine("\t},");
         }
 
-        AppendAnimDict(sb, "    baseAnims", plan.BaseAnims);
+        AppendAnimDict(sb, "\tbaseAnims", plan.BaseAnims);
 
         if (plan.GripAnims is { Count: > 0 } gripAnims && plan.GripClasses.Count > 0)
         {
-            sb.AppendLine("    grip = {")
-                .AppendLine("        classes = {");
+            sb.AppendLine("\tgrip = {")
+                .AppendLine("\t\tclasses = {");
             foreach (var cls in plan.GripClasses)
-                sb.AppendLine($"            [\"{MwBaseLua.LuaString(cls)}\"] = true,");
-            sb.AppendLine("        },");
-            AppendAnimDict(sb, "        anims", gripAnims);
-            sb.AppendLine("    },");
+                sb.AppendLine($"\t\t\t[\"{MwBaseLua.LuaString(cls)}\"] = true,");
+            sb.AppendLine("\t\t},");
+            AppendAnimDict(sb, "\t\tanims", gripAnims);
+            sb.AppendLine("\t},");
         }
 
         sb.Append("}\n");
@@ -830,11 +872,12 @@ public static partial class Cw25Lua
 
     private static void AppendAnimDict(StringBuilder sb, string prefix, IReadOnlyDictionary<string, string> anims)
     {
+        var tabs = prefix.TakeWhile(c => c == '\t').Count();
         sb.AppendLine($"{prefix} = {{");
-        var indent = new string(' ', prefix.TakeWhile(c => c == ' ').Count() + 4);
+        var indent = new string('\t', tabs + 1);
         foreach (var (k, v) in anims.OrderBy(kv => kv.Key, StringComparer.Ordinal))
             sb.AppendLine($"{indent}{k} = \"{MwBaseLua.LuaString(v)}\",");
-        sb.Append(prefix.AsSpan(0, prefix.TakeWhile(c => c == ' ').Count())).AppendLine("},");
+        sb.Append(prefix.AsSpan(0, tabs)).AppendLine("},");
     }
 
     private static string BuildInitialAnimations(IReadOnlyDictionary<string, string> baseAnims)
@@ -851,7 +894,7 @@ public static partial class Cw25Lua
         foreach (var key in orderedKeys)
         {
             if (baseAnims.TryGetValue(key, out var seq))
-                entries.Add($"    {key} = \"{MwBaseLua.LuaString(seq)}\"");
+                entries.Add($"\t{key} = \"{MwBaseLua.LuaString(seq)}\"");
         }
         return "SWEP.Animations = {\n" + string.Join(",\n", entries) + "\n}\n";
     }
@@ -889,15 +932,15 @@ public static partial class Cw25Lua
         var firstSeq = true;
         foreach (var (seq, events) in table)
         {
-            if (!firstSeq) sb.AppendLine(",");
+            if (!firstSeq) sb.AppendLine(",\n");
             firstSeq = false;
-            sb.AppendLine($"    [\"{seq}\"] = {{");
+            sb.AppendLine($"\t{LuaTableKey(seq)} = {{");
             foreach (var (time, sound, isRes) in events)
             {
-                var prefix = isRes ? "        " : "        -- ";
+                var prefix = isRes ? "\t\t" : "\t\t-- ";
                 sb.AppendLine($"{prefix}{{time = {Num(time)}, sound = \"{MwBaseLua.LuaString(sound)}\"}},");
             }
-            sb.Append("    }");
+            sb.Append("\t}");
         }
         sb.AppendLine("\n}");
         return sb.ToString();
@@ -906,9 +949,9 @@ public static partial class Cw25Lua
     private static string BuildBackupSights(IReadOnlyDictionary<string, (Vector3 Pos, Vector3 Ang)>? backups)
     {
         if (backups is null || backups.Count == 0) return "";
-        var sb = new StringBuilder("SWEP.BackupSights = {\n");
+        var sb = new StringBuilder("\n-- (shared: the server goes by it too, see SWEP:canUseHighReady)\nSWEP.BackupSights = {\n");
         foreach (var (att, (pos, ang)) in backups.OrderBy(p => p.Key, StringComparer.Ordinal))
-            sb.AppendLine($"    [\"{att}\"] = {{[1] = {Vec(pos)}, [2] = {Vec(ang)}}},");
+            sb.AppendLine($"\t[\"{att}\"] = {{[1] = {Vec(pos)}, [2] = {Vec(ang)}}},");
         sb.AppendLine("}");
         return sb.ToString();
     }
@@ -919,8 +962,8 @@ public static partial class Cw25Lua
         var sb = new StringBuilder();
         foreach (var (key, (pos, ang)) in optics.OrderBy(p => p.Key, StringComparer.Ordinal))
         {
-            sb.AppendLine($"    SWEP.{key}Pos = {Vec(pos)}");
-            sb.AppendLine($"    SWEP.{key}Ang = {Vec(ang)}");
+            sb.AppendLine($"\tSWEP.{key}Pos = {Vec(pos)}");
+            sb.AppendLine($"\tSWEP.{key}Ang = {Vec(ang)}");
         }
         return sb.ToString();
     }
@@ -944,7 +987,7 @@ public static partial class Cw25Lua
             var row = (index - 1) / offsets.Length;
             var attList = string.Join(", ", atts.Select(a => $"\"{a}\""));
             var excl = exclusions is null ? "" : $", exclusions = {{{exclusions}}}";
-            sb.AppendLine($"    [{index}] = {{header = \"{MwBaseLua.LuaString(header)}\", offset = {{{x}, {y + row * 120}}}, atts = {{{attList}}}{excl}}},");
+            sb.AppendLine($"\t[{index}] = {{header = \"{MwBaseLua.LuaString(header)}\", offset = {{{x}, {y + row * 120}}}, atts = {{{attList}}}{excl}}},");
             index++;
         }
         var baseAmmo = iw7 ? []
@@ -953,11 +996,11 @@ public static partial class Cw25Lua
                 : new[] { "am_magnum", "am_matchgrade" };
         var ammoAtts = (extraAmmoAtts ?? []).Concat(baseAmmo).Distinct(StringComparer.Ordinal).ToList();
         if (ammoAtts.Count > 0)
-            sb.AppendLine($"    [\"+reload\"] = {{header = \"Ammo\", offset = {{950, -150}}, atts = {{{string.Join(", ", ammoAtts.Select(a => $"\"{a}\""))}}}}},");
+            sb.AppendLine($"\t[\"+reload\"] = {{header = \"Ammo\", offset = {{950, -150}}, atts = {{{string.Join(", ", ammoAtts.Select(a => $"\"{a}\""))}}}}},");
         if (codPerkAtts is { Count: > 0 })
-            sb.AppendLine($"    [\"+use\"] = {{header = \"Perk\", offset = {{950, 280}}, atts = {{{string.Join(", ", codPerkAtts.Select(a => $"\"{a}\""))}}}}}");
+            sb.AppendLine($"\t[\"+use\"] = {{header = \"Perk\", offset = {{950, 280}}, atts = {{{string.Join(", ", codPerkAtts.Select(a => $"\"{a}\""))}}}}}");
         else if (!iw7)
-            sb.AppendLine("    [\"+use\"] = {header = \"Spring\", offset = {950, 280}, atts = {\"nmd_light_spring\", \"nmd_heavy_spring\"}}");
+            sb.AppendLine("\t[\"+use\"] = {header = \"Spring\", offset = {950, 280}, atts = {\"nmd_light_spring\", \"nmd_heavy_spring\"}}");
         sb.AppendLine("}");
         return sb.ToString();
     }

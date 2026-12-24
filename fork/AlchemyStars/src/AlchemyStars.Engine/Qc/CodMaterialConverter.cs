@@ -954,7 +954,7 @@ public static class CodMaterialConverter
         };
     }
 
-    private static void EnsureCw25SharedEnvmaps(string materialsDirectory, string cdMaterials)
+    public static void EnsureCw25SharedEnvmaps(string materialsDirectory, string cdMaterials)
     {
         var materialsRoot = ResolveMaterialsRoot(materialsDirectory, cdMaterials);
         var targetDir = Path.Combine(materialsRoot, "cw2", "shared", "envmaps");

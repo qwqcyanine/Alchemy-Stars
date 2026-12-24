@@ -44,6 +44,16 @@
                   </Grid>
                 </StackPanel>
 
+                <CheckBox IsChecked="{Binding LegacySplitAddonsByCategory}" AutomationProperties.Name="{Binding Text.LegacySplitByCategoryLabel}">
+                  <TextBlock Text="{Binding Text.LegacySplitByCategoryLabel}" TextWrapping="Wrap" />
+                </CheckBox>
+
+                <StackPanel IsVisible="{Binding LegacySplitAddonsByCategory}">
+                  <TextBlock Text="{Binding Text.LegacyPackPrefixLabel}" Classes="field-label" TextWrapping="Wrap" />
+                  <TextBox Text="{Binding LegacyAddonPackPrefix}" PlaceholderText="cw25_iw7"
+                           AutomationProperties.Name="{Binding Text.LegacyPackPrefixLabel}" />
+                </StackPanel>
+
                 <StackPanel>
                   <TextBlock Text="{Binding LegacyQcCategoryLabel}" Classes="field-label" TextWrapping="Wrap" />
                   <TextBox Text="{Binding LegacyQcCategory}" PlaceholderText="{Binding LegacyQcCategoryPlaceholder}"

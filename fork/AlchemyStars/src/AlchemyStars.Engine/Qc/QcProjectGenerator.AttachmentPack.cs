@@ -1179,98 +1179,134 @@ public static partial class QcProjectGenerator
         CodIW7Reticle = CodIW7Reticle or {}
 
         local function len(v)
-            if not v then return 0 end
-            return math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z)
+        	if not v then return 0 end
+
+        	return math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z)
         end
 
         function CodIW7Reticle.Side(wep, size, nativeSide)
-            local cache = wep._scopeLensLocal
-            if not (cache and cache.c and cache.u) then return size * 0.65 end
-            local depth = math.max((cache.rc or cache.c).x, 0.5)
-            local radius = math.max(len(cache.u), len(cache.v)) * (cache.rtScale or 1)
-            if radius <= 0 then return size * 0.65 end
-            local fov = wep.CurVMFOV or wep.ViewModelFOV or 54
-            local tanHalf = math.tan(math.rad(fov * 0.5)) * (ScrW() / ScrH()) / (4 / 3)
-            -- on-screen width of the square the RT is mapped onto
-            local lensPx = (radius / depth) / tanHalf * ScrW()
-            if lensPx < 8 then return size * 0.65 end
-            local px = nativeSide * ScrH() / 720
-            return math.Clamp(size * px / lensPx, size * 0.12, size * 0.82)
+        	local cache = wep._scopeLensLocal
+        	if not (cache and cache.c and cache.u) then return size * 0.65 end
+
+        	local depth = math.max((cache.rc or cache.c).x, 0.5)
+        	local radius = math.max(len(cache.u), len(cache.v)) * (cache.rtScale or 1)
+        	if radius <= 0 then return size * 0.65 end
+
+        	local fov = wep.CurVMFOV or wep.ViewModelFOV or 54
+        	local tanHalf = math.tan(math.rad(fov * 0.5)) * (ScrW() / ScrH()) / (4 / 3)
+        	-- on-screen width of the square the RT is mapped onto
+        	local lensPx = (radius / depth) / tanHalf * ScrW()
+        	if lensPx < 8 then return size * 0.65 end
+
+        	local px = nativeSide * ScrH() / 720
+
+        	return math.Clamp(size * px / lensPx, size * 0.12, size * 0.82)
         end
 
         local flirColdMat = CreateMaterial("cod_iw7_flir_cold_cc", "g_colourmodify", {
-            ["$pp_colour_addr"] = -0.03,
-            ["$pp_colour_addg"] = 0.04,
-            ["$pp_colour_addb"] = 0.13,
-            ["$pp_colour_brightness"] = -0.06,
-            ["$pp_colour_contrast"] = 1.2,
-            ["$pp_colour_colour"] = 0.08,
-            ["$pp_colour_mulr"] = 0,
-            ["$pp_colour_mulg"] = 0,
-            ["$pp_colour_mulb"] = 0,
-            ["$fbtexture"] = "_rt_fullframefb"
+        	["$pp_colour_addr"] = -0.04,
+        	["$pp_colour_addg"] = 0.03,
+        	["$pp_colour_addb"] = 0.14,
+        	["$pp_colour_brightness"] = -0.06,
+        	["$pp_colour_contrast"] = 1.25,
+        	["$pp_colour_colour"] = 0.08,
+        	["$pp_colour_mulr"] = 0,
+        	["$pp_colour_mulg"] = 0,
+        	["$pp_colour_mulb"] = 0,
+        	["$fbtexture"] = "_rt_fullframefb"
         })
         local flirHotMat = CreateMaterial("cod_iw7_flir_hot_ent", "UnlitGeneric", {
-            ["$basetexture"] = "color/white",
-            ["$model"] = "1"
+        	["$basetexture"] = "color/white",
+        	["$model"] = "1"
         })
+        local flirCopyRTs = {}
+        local thermalRTSize = 512
         local thermalActive = false
         local thermalInPass = false
         local thermalOwner = nil
 
+        local function getFlirCopyRT(w, h)
+        	local key = w .. "x" .. h
+        	local rt = flirCopyRTs[key]
+        	if not rt then
+        		rt = GetRenderTargetEx("cod_iw7_flir_copy_" .. key, w, h, RT_SIZE_LITERAL, MATERIAL_RT_DEPTH_NONE, 16, 0, IMAGE_FORMAT_RGB888)
+        		flirCopyRTs[key] = rt
+        	end
+
+        	return rt
+        end
+
         local function isThermalActor(ent)
-            if not IsValid(ent) or ent == thermalOwner or ent:GetNoDraw() then return false end
-            if ent:IsPlayer() then return ent:Alive() end
-            if ent:IsNPC() then return (ent:Health() or 1) > 0 end
-            if ent.IsNextBot and ent:IsNextBot() then return (ent:Health() or 1) > 0 end
-            return false
+        	if not IsValid(ent) or ent == thermalOwner or ent:GetNoDraw() then return false end
+        	if ent:IsPlayer() then return ent:Alive() end
+        	if ent:IsNPC() then return (ent:Health() or 1) > 0 end
+        	if ent.IsNextBot and ent:IsNextBot() then return (ent:Health() or 1) > 0 end
+
+        	return false
         end
 
         hook.Add("PostDrawTranslucentRenderables", "CodIW7ThermalScope", function(bDrawingDepth, bDrawingSkybox)
-            if not thermalActive or thermalInPass or bDrawingDepth or bDrawingSkybox then return end
-            thermalInPass = true
-            local ok, err = pcall(function()
-                render.UpdateScreenEffectTexture()
-                local fb = render.GetScreenEffectTexture()
-                if fb then flirColdMat:SetTexture("$fbtexture", fb) end
-                cam.Start2D()
-                    local w, h = ScrW(), ScrH()
-                    surface.SetMaterial(flirColdMat)
-                    surface.SetDrawColor(255, 255, 255, 255)
-                    surface.DrawTexturedRect(0, 0, w, h)
-                    surface.SetDrawColor(20, 65, 95, 28)
-                    for y = 0, h - 1, 4 do
-                        surface.DrawRect(0, y, w, 1)
-                    end
-                cam.End2D()
+        	if not thermalActive or thermalInPass or bDrawingDepth or bDrawingSkybox then return end
 
-                render.SuppressEngineLighting(true)
-                render.MaterialOverride(flirHotMat)
-                render.SetColorModulation(1.0, 0.94, 0.72)
-                render.SetBlend(1)
-                for _, ent in ipairs(ents.GetAll()) do
-                    if isThermalActor(ent) then
-                        ent:DrawModel()
-                        local aw = ent.GetActiveWeapon and ent:GetActiveWeapon()
-                        if IsValid(aw) then aw:DrawModel() end
-                    end
-                end
-            end)
-            render.SetColorModulation(1, 1, 1)
-            render.MaterialOverride(nil)
-            render.SuppressEngineLighting(false)
-            thermalInPass = false
-            if not ok then ErrorNoHalt("[CodIW7Thermal] " .. tostring(err) .. "\n") end
+        	thermalInPass = true
+        	local ok, err = pcall(function()
+        		local curRT = render.GetRenderTarget()
+        		local w = (curRT and curRT.Width and curRT:Width()) or thermalRTSize
+        		local h = (curRT and curRT.Height and curRT:Height()) or thermalRTSize
+        		local copyRT = getFlirCopyRT(w, h)
+        		if copyRT then
+        			render.CopyRenderTargetToTexture(copyRT)
+        			flirColdMat:SetTexture("$fbtexture", copyRT)
+        		end
+
+        		render.OverrideDepthEnable(true, false)
+        		cam.Start2D()
+        			cam.IgnoreZ(true)
+        				surface.SetMaterial(flirColdMat)
+        				surface.SetDrawColor(255, 255, 255, 255)
+        				surface.DrawTexturedRect(0, 0, w, h)
+        				surface.SetDrawColor(16, 58, 88, 26)
+        				for y = 0, h - 1, 4 do
+        					surface.DrawRect(0, y, w, 1)
+        				end
+        			cam.IgnoreZ(false)
+        		cam.End2D()
+        		render.OverrideDepthEnable(false)
+
+        		render.SuppressEngineLighting(true)
+        		render.MaterialOverride(flirHotMat)
+        		render.SetColorModulation(1.0, 0.94, 0.72)
+        		render.SetBlend(1)
+        		for _, ent in ipairs(ents.GetAll()) do
+        			if isThermalActor(ent) then
+        				ent:DrawModel()
+        				local aw = ent.GetActiveWeapon and ent:GetActiveWeapon()
+        				if IsValid(aw) then aw:DrawModel() end
+        			end
+        		end
+        	end)
+        	render.OverrideDepthEnable(false)
+        	render.SetColorModulation(1, 1, 1)
+        	render.MaterialOverride(nil)
+        	render.SuppressEngineLighting(false)
+        	thermalInPass = false
+        	if not ok then ErrorNoHalt("[CodIW7Thermal] " .. tostring(err) .. "\n") end
         end)
 
         function CodIW7Reticle.RenderThermal(wep, scopeRT)
-            if not (IsValid(wep) and wep.renderTelescopicsRT) then return end
-            thermalOwner = wep:GetOwner()
-            thermalActive = true
-            local ok, err = pcall(wep.renderTelescopicsRT, wep, scopeRT)
-            thermalActive = false
-            thermalOwner = nil
-            if not ok then ErrorNoHalt("[CodIW7ThermalRT] " .. tostring(err) .. "\n") end
+        	if not (IsValid(wep) and wep.renderTelescopicsRT) then return end
+
+        	if wep.getRenderTargetSize then
+        		local sz = wep:getRenderTargetSize()
+        		if sz and sz > 0 then thermalRTSize = sz end
+        	end
+
+        	thermalOwner = wep:GetOwner()
+        	thermalActive = true
+        	local ok, err = pcall(wep.renderTelescopicsRT, wep, scopeRT)
+        	thermalActive = false
+        	thermalOwner = nil
+        	if not ok then ErrorNoHalt("[CodIW7ThermalRT] " .. tostring(err) .. "\n") end
         end
         """;
 
@@ -1324,10 +1360,31 @@ public static partial class QcProjectGenerator
         "Cod" + string.Concat(className["att_cod_".Length..].Split('_', StringSplitOptions.RemoveEmptyEntries)
             .Select(w => char.ToUpperInvariant(w[0]) + w[1..]));
 
-    private static string InsertCw25Icon(string lua, string? icon) => icon is null
-        ? lua
-        : lua.Replace("\r\n", "\n", StringComparison.Ordinal)
-            .Replace("if CLIENT then\n", $"if CLIENT then\n    att.displayIcon = surface.GetTextureID(\"{icon}\")\n", StringComparison.Ordinal);
+    private static string InsertCw25Icon(string lua, string? icon)
+    {
+        if (icon is null) return lua;
+        var norm = lua.Replace("\r\n", "\n", StringComparison.Ordinal);
+        if (norm.Contains("if CLIENT then\n", StringComparison.Ordinal))
+            return norm.Replace("if CLIENT then\n", $"if CLIENT then\n\tatt.displayIcon = surface.GetTextureID(\"{icon}\")\n", StringComparison.Ordinal);
+        var clientBlock = $"\nif CLIENT then\n\tatt.displayIcon = surface.GetTextureID(\"{icon}\")\nend\n";
+        var attachIdx = norm.IndexOf("\nfunction att:attachFunc()", StringComparison.Ordinal);
+        if (attachIdx >= 0) return norm.Insert(attachIdx, clientBlock);
+        var regIdx = norm.IndexOf("\nCustomizableWeaponry:registerAttachment(att)", StringComparison.Ordinal);
+        return regIdx >= 0 ? norm.Insert(regIdx, clientBlock) : norm;
+    }
+
+    private static string FormatEllipseAperture(IReadOnlyList<System.Numerics.Vector3> aperture)
+    {
+        static string N(float value) => (value + 0f).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+        float minY = aperture.Min(p => p.Y), maxY = aperture.Max(p => p.Y);
+        float minZ = aperture.Min(p => p.Z), maxZ = aperture.Max(p => p.Z);
+        float cx = aperture[0].X;
+        float cy = (minY + maxY) * 0.5f;
+        float cz = (minZ + maxZ) * 0.5f;
+        float ry = MathF.Max(0.05f, (maxY - minY) * 0.5f);
+        float rz = MathF.Max(0.05f, (maxZ - minZ) * 0.5f);
+        return $"CustomizableWeaponry.buildEllipseAperture(\"x\", {N(cx)}, {N(cy)}, {N(cz)}, {N(ry)}, {N(rz)}, 24)";
+    }
 
     private static IReadOnlyList<System.Numerics.Vector3> ExtractLensAperture(string merged, HashSet<int> indices,
         System.Numerics.Vector3? nearPoint = null, float maxDist = float.MaxValue)
@@ -1396,7 +1453,8 @@ public static partial class QcProjectGenerator
         var isElo = token.Contains("elo", StringComparison.OrdinalIgnoreCase);
         var isPhase = token.Contains("phase", StringComparison.OrdinalIgnoreCase) || token.Contains("pellet", StringComparison.OrdinalIgnoreCase);
         var isVr = token.Contains("vr_rifle_scope", StringComparison.OrdinalIgnoreCase);
-        float fov = baseClass switch { "att_optic_10x" => 4f, "att_optic_4x" => 9f, "att_hybrid_3x" => 8.5f, "att_optic_2x" => 9.5f, _ => 9.5f };
+        var isThermal = token.Contains("therm", StringComparison.OrdinalIgnoreCase);
+        float fov = isThermal ? 13f : baseClass switch { "att_optic_10x" => 4f, "att_optic_4x" => 9f, "att_hybrid_3x" => 8.5f, "att_optic_2x" => 9.5f, _ => 9.5f };
         var aimPosLocal = pip is { } pipVal ? pipVal.Center : eyeLocal;
         var sb = new StringBuilder();
         sb.AppendLine($"-- mount: {mount}")
@@ -1415,48 +1473,46 @@ public static partial class QcProjectGenerator
             .AppendLine($"att.displayName = \"{MwBaseLua.LuaString(display)}\"")
             .AppendLine($"att.displayNameShort = \"{MwBaseLua.LuaString(Cw25Lua.ShortName(display))}\"")
             .AppendLine($"att.aimPos = {{\"{aimKey}Pos\", \"{aimKey}Ang\"}}")
-            .AppendLine($"att.FOVModifier = {(isVmh ? 24 : optic ? 20 : 15)}")
+            .AppendLine($"att.FOVModifier = {(isVmh ? 16 : optic ? 20 : 15)}")
             .AppendLine("att.isSight = true")
             .AppendLine("att.SpeedDec = 1");
         if (!optic || isVmh)
-        {
             sb.AppendLine("att.colorType = CustomizableWeaponry.colorableParts.COLOR_TYPE_SIGHT");
-            if (aperture.Count > 0)
-            {
-                sb.AppendLine("att.stencilAperture = {")
-                    .AppendLine(string.Join(",\n", aperture.Select(v => "    " + V(v))))
-                    .AppendLine("}");
-            }
-        }
-        sb.AppendLine("if CLIENT then");
+        sb.AppendLine()
+            .AppendLine("if CLIENT then");
+        if ((!optic || isVmh) && aperture.Count > 0)
+            sb.AppendLine($"\tatt.stencilAperture = {FormatEllipseAperture(aperture)}");
         if (!optic)
         {
             // Authentic COD13 reticle-to-aperture ratio at 100u collimation plane (measured from lens aperture & PNG active fraction).
             var retSize = isElo ? "1.85" : isPhase ? "1.8" : isVr ? "2.0" : "1.9";
-            sb.AppendLine($"    att.reticle = \"{reticle}\"")
-                .AppendLine($"    att._reticleSize = {retSize}");
+            sb.AppendLine($"\tatt.reticle = \"{reticle}\"")
+                .AppendLine($"\tatt._reticleSize = {retSize}");
             if (isElo)
             {
-                sb.AppendLine("    local eloDefaultColor = Color(255, 160, 45, 255)")
-                    .AppendLine("    function att:drawReticle()")
-                    .AppendLine("        local sc = self.SightColors and self.SightColors[att.name]")
-                    .AppendLine("        local parts = CustomizableWeaponry.colorableParts")
-                    .AppendLine("        local def = parts and parts.defaultColors and parts.defaultColors[att.colorType]")
-                    .AppendLine("        if sc and sc == def then")
-                    .AppendLine("            local saved = sc.color")
-                    .AppendLine("            sc.color = eloDefaultColor")
-                    .AppendLine($"            self:drawSimpleReticle(att, self.{aimKey}Pos, self.{aimKey}Ang, 1)")
-                    .AppendLine("            sc.color = saved")
-                    .AppendLine("        else")
-                    .AppendLine($"            self:drawSimpleReticle(att, self.{aimKey}Pos, self.{aimKey}Ang, 1)")
-                    .AppendLine("        end")
-                    .AppendLine("    end");
+                sb.AppendLine()
+                    .AppendLine("\tlocal eloDefaultColor = Color(255, 160, 45, 255)")
+                    .AppendLine()
+                    .AppendLine("\tfunction att:drawReticle()")
+                    .AppendLine("\t\tlocal sc = self.SightColors and self.SightColors[att.name]")
+                    .AppendLine("\t\tlocal parts = CustomizableWeaponry.colorableParts")
+                    .AppendLine("\t\tlocal def = parts and parts.defaultColors and parts.defaultColors[att.colorType]")
+                    .AppendLine("\t\tif sc and def and sc.color == def.color then")
+                    .AppendLine("\t\t\tlocal saved = sc.color")
+                    .AppendLine("\t\t\tsc.color = eloDefaultColor")
+                    .AppendLine($"\t\t\tself:drawSimpleReticle(att, self.{aimKey}Pos, self.{aimKey}Ang, 1)")
+                    .AppendLine("\t\t\tsc.color = saved")
+                    .AppendLine("\t\telse")
+                    .AppendLine($"\t\t\tself:drawSimpleReticle(att, self.{aimKey}Pos, self.{aimKey}Ang, 1)")
+                    .AppendLine("\t\tend")
+                    .AppendLine("\tend");
             }
             else
             {
-                sb.AppendLine("    function att:drawReticle()")
-                    .AppendLine($"        self:drawSimpleReticle(att, self.{aimKey}Pos, self.{aimKey}Ang, 1)")
-                    .AppendLine("    end");
+                sb.AppendLine()
+                    .AppendLine("\tfunction att:drawReticle()")
+                    .AppendLine($"\t\tself:drawSimpleReticle(att, self.{aimKey}Pos, self.{aimKey}Ang, 1)")
+                    .AppendLine("\tend");
             }
         }
         else if (isVmh)
@@ -1464,160 +1520,168 @@ public static partial class QcProjectGenerator
             var (c, u, v) = pip!.Value;
             var uprightBind = className.Contains("noalt", StringComparison.OrdinalIgnoreCase);
             var flipOnLine = uprightBind
-                ? "    local flipOnKeys  = {-90, -90, -85.7, -74.9, -59.2, -41.8, -24.5, -9.8, 0, 0}"
-                : "    local flipOnKeys  = {0, 0, 4.3, 15.1, 30.8, 48.2, 65.5, 80.2, 90, 90}";
+                ? "\tlocal flipOnKeys  = {-90, -90, -85.7, -74.9, -59.2, -41.8, -24.5, -9.8, 0, 0}"
+                : "\tlocal flipOnKeys  = {0, 0, 4.3, 15.1, 30.8, 48.2, 65.5, 80.2, 90, 90}";
             var flipOffLine = uprightBind
-                ? "    local flipOffKeys = {0, -6.6, -23.7, -46.4, -70.3, -90, -83.0, -83.8, -85.8, -88.0, -90}"
-                : "    local flipOffKeys = {90, 83.4, 66.3, 43.6, 19.7, 0, 7.0, 6.2, 4.2, 2.0, 0}";
+                ? "\tlocal flipOffKeys = {0, -6.6, -23.7, -46.4, -70.3, -90, -83.0, -83.8, -85.8, -88.0, -90}"
+                : "\tlocal flipOffKeys = {90, 83.4, 66.3, 43.6, 19.7, 0, 7.0, 6.2, 4.2, 2.0, 0}";
             var steadyDegExpr = uprightBind ? "(self._vmhZoomed and 0 or -90)" : "(self._vmhZoomed and 90 or 0)";
-            sb.AppendLine("    att.description = {")
-                .AppendLine("        [1] = {t = \"Integrated 1x-2x flip-up magnifier optic.\", c = CustomizableWeaponry.textColors.POSITIVE},")
-                .AppendLine("        [2] = {t = \"Press [E] while aiming to toggle 1x / 2x zoom.\", c = CustomizableWeaponry.textColors.POSITIVE}")
-                .AppendLine("    }")
-                .AppendLine($"    att.reticle = \"{vmh1xReticle}\"")
-                .AppendLine("    att._reticleSize = 1.9")
-                .AppendLine("    CustomizableWeaponry.pipScopeLenses = CustomizableWeaponry.pipScopeLenses or {}")
-                .AppendLine($"    CustomizableWeaponry.pipScopeLenses[\"models/{AttachmentPackModels}{className}.mdl\"] = {{")
-                .AppendLine($"        bone = \"{mount}\",")
-                .AppendLine($"        center = {V(c)},")
-                .AppendLine($"        uAxis = {V(u)},")
-                .AppendLine($"        vAxis = {V(v)},")
-                .AppendLine("    }")
-                .AppendLine("    hook.Add(\"PlayerBindPress\", \"CodIW7VmhZoomBind\", function(ply, bind, pressed)")
-                .AppendLine("        if not pressed or not string.find(bind, \"+use\", 1, true) then return end")
-                .AppendLine("        local wep = IsValid(ply) and ply:GetActiveWeapon()")
-                .AppendLine("        if not IsValid(wep) or not (wep.dt and wep.dt.State == CW_AIMING) then return end")
-                .AppendLine("        if not (wep.ActiveAttachments and (wep.ActiveAttachments[\"att_cod_vmh\"] or wep.ActiveAttachments[\"att_cod_vmh_noalt\"])) then return end")
-                .AppendLine("        if wep.dt and wep.dt.M203Active then return end")
-                .AppendLine("        if wep.isReloading and wep:isReloading() then return end")
-                .AppendLine("        wep._vmhPendingToggle = true")
-                .AppendLine("        wep.HighReadyLastUse = 0")
-                .AppendLine("        return true")
-                .AppendLine("    end)")
-                .AppendLine($"    local reticle2x = surface.GetTextureID(\"{reticle}\")")
-                .AppendLine($"    local blankMask = surface.GetTextureID(\"{AttachmentPackMaterials}/reticles/blank_shadow_mask\")")
-                .AppendLine("    att.newTelescopicsFOV = true")
-                .AppendLine("    att.shadowMaskConfig = {")
-                .AppendLine("        textureID = blankMask,")
-                .AppendLine("        w = 768, h = 768, wOff = 2048, hOff = 2048,")
-                .AppendLine("        maxOffset = 0, maskMaxStrength = 0, maxZoom = 0,")
-                .AppendLine("        posX = 1, posY = 1, flipAngles = false")
-                .AppendLine("    }")
-                .AppendLine("    -- Exact IW7 j_flip_magnifier keyframe curves calibrated to the model's j_flip_magnifier bind angle.")
+            sb.AppendLine("\tatt.description = {")
+                .AppendLine("\t\t[1] = {t = \"Integrated 1x-2x flip-up magnifier optic.\", c = CustomizableWeaponry.textColors.POSITIVE},")
+                .AppendLine("\t\t[2] = {t = \"Press [E] while aiming to toggle 1x / 2x zoom.\", c = CustomizableWeaponry.textColors.POSITIVE}")
+                .AppendLine("\t}")
+                .AppendLine($"\tatt.reticle = \"{vmh1xReticle}\"")
+                .AppendLine("\tatt._reticleSize = 1.9")
+                .AppendLine()
+                .AppendLine("\tCustomizableWeaponry.pipScopeLenses = CustomizableWeaponry.pipScopeLenses or {}")
+                .AppendLine($"\tCustomizableWeaponry.pipScopeLenses[\"models/{AttachmentPackModels}{className}.mdl\"] = {{")
+                .AppendLine($"\t\tbone = \"{mount}\",")
+                .AppendLine($"\t\tcenter = {V(c)},")
+                .AppendLine($"\t\tuAxis = {V(u)},")
+                .AppendLine($"\t\tvAxis = {V(v)},")
+                .AppendLine("\t}")
+                .AppendLine()
+                .AppendLine("\thook.Add(\"PlayerBindPress\", \"CodIW7VmhZoomBind\", function(ply, bind, pressed)")
+                .AppendLine("\t\tif not pressed or not string.find(bind, \"+use\", 1, true) then return end")
+                .AppendLine("\t\tlocal wep = IsValid(ply) and ply:GetActiveWeapon()")
+                .AppendLine("\t\tif not IsValid(wep) or not wep.CW20Weapon or wep:GetOwner() ~= ply then return end")
+                .AppendLine("\t\tif not (wep.dt and wep.dt.State == CW_AIMING) then return end")
+                .AppendLine("\t\tif not (wep.ActiveAttachments and (wep.ActiveAttachments[\"att_cod_vmh\"] or wep.ActiveAttachments[\"att_cod_vmh_noalt\"])) then return end")
+                .AppendLine("\t\tif wep.dt and wep.dt.M203Active then return end")
+                .AppendLine("\t\tif wep.isReloading and wep:isReloading() then return end")
+                .AppendLine("\t\twep._vmhPendingToggle = true")
+                .AppendLine("\t\twep.HighReadyLastUse = 0")
+                .AppendLine("\t\treturn true")
+                .AppendLine("\tend)")
+                .AppendLine()
+                .AppendLine($"\tlocal reticle2x = surface.GetTextureID(\"{reticle}\")")
+                .AppendLine($"\tlocal blankMask = surface.GetTextureID(\"{AttachmentPackMaterials}/reticles/blank_shadow_mask\")")
+                .AppendLine("\tatt.zoomTextures = {[1] = {tex = reticle2x, offset = {0, 1}}}")
+                .AppendLine("\tatt.newTelescopicsFOV = true")
+                .AppendLine("\tatt.shadowMaskConfig = {")
+                .AppendLine("\t\ttextureID = blankMask,")
+                .AppendLine("\t\tw = 768, h = 768, wOff = 2048, hOff = 2048,")
+                .AppendLine("\t\tmaxOffset = 0, maskMaxStrength = 0, maxZoom = 0,")
+                .AppendLine("\t\tposX = 1, posY = 1, flipAngles = false")
+                .AppendLine("\t}")
+                .AppendLine()
+                .AppendLine("\t-- Exact IW7 j_flip_magnifier keyframe curves calibrated to the model's j_flip_magnifier bind angle.")
                 .AppendLine(flipOnLine)
                 .AppendLine(flipOffLine)
-                .AppendLine("    local function sampleCurve(keys, frac)")
-                .AppendLine("        local n = #keys")
-                .AppendLine("        local pos = math.Clamp(frac, 0, 1) * (n - 1) + 1")
-                .AppendLine("        local i0 = math.floor(pos)")
-                .AppendLine("        local i1 = math.min(i0 + 1, n)")
-                .AppendLine("        return Lerp(pos - i0, keys[i0], keys[i1])")
-                .AppendLine("    end")
-                .AppendLine("    local scopeRT = {")
-                .AppendLine("        fov = 8.5,")
-                .AppendLine("        aimPos = att.aimPos[1],")
-                .AppendLine("        shadowMaskConfig = att.shadowMaskConfig,")
-                .AppendLine("        drawReticle = function(wep, size)")
-                .AppendLine("            local zf = wep._vmhZoomFrac == nil and 1 or wep._vmhZoomFrac")
-                .AppendLine("            local alpha = math.Clamp((zf - 0.35) / 0.45, 0, 1) * 255")
-                .AppendLine("            local rSize = size * 0.52")
-                .AppendLine("            local ox = (size - rSize) * 0.5")
-                .AppendLine("            local oy = (size - rSize) * 0.5 - size * 0.045")
-                .AppendLine("            surface.SetDrawColor(255, 255, 255, alpha)")
-                .AppendLine("            surface.SetTexture(reticle2x)")
-                .AppendLine("            surface.DrawTexturedRect(ox, oy, rSize, rSize)")
-                .AppendLine("        end")
-                .AppendLine("    }")
-                .AppendLine("    function att:drawReticle()")
-                .AppendLine("        local zf = self._vmhZoomFrac == nil and 1 or self._vmhZoomFrac")
-                .AppendLine("        if zf >= 0.45 then return end")
-                .AppendLine($"        self:drawSimpleReticle(att, self.{aimKey}Pos, self.{aimKey}Ang, 1)")
-                .AppendLine("    end")
-                .AppendLine("    function att:drawRenderTarget()")
-                .AppendLine("        if self._vmhZoomed == nil then self._vmhZoomed = true self._vmhZoomFrac = 1 end")
-                .AppendLine("        local owner = self:GetOwner()")
-                .AppendLine("        local isAiming = self.dt and self.dt.State == CW_AIMING and not (self.dt and self.dt.M203Active)")
-                .AppendLine("        local useDown = IsValid(owner) and owner:KeyDown(IN_USE)")
-                .AppendLine("        local wantToggle = self._vmhPendingToggle")
-                .AppendLine("        self._vmhPendingToggle = nil")
-                .AppendLine("        if not wantToggle and isAiming and useDown and not self._vmhUseHeld then")
-                .AppendLine("            wantToggle = true")
-                .AppendLine("        end")
-                .AppendLine("        if wantToggle and isAiming and not (self.isReloading and self:isReloading()) then")
-                .AppendLine("            self._vmhZoomed = not self._vmhZoomed")
-                .AppendLine("            self._vmhAnimStart = UnPredictedCurTime()")
-                .AppendLine("            self._vmhAnimTo2x = self._vmhZoomed")
-                .AppendLine("            self.HighReadyLastUse = 0")
-                .AppendLine("            self:EmitSound(\"CW_TAKEAIM\", 60, self._vmhZoomed and 115 or 95)")
-                .AppendLine("        end")
-                .AppendLine("        self._vmhUseHeld = useDown")
-                .AppendLine("        local target = self._vmhZoomed and 1 or 0")
-                .AppendLine("        local dt = FrameTime()")
-                .AppendLine("        local cur = self._vmhZoomFrac == nil and 1 or self._vmhZoomFrac")
-                .AppendLine("        local rate = self._vmhZoomed and (1 / 0.34) or (1 / 0.28)")
-                .AppendLine("        cur = math.Approach(cur, target, dt * rate)")
-                .AppendLine("        self._vmhZoomFrac = cur")
-                .AppendLine("        local smoothT = cur * cur * (3 - 2 * cur)")
-                .AppendLine("        -- Smooth 1x <-> 2x magnification & sensitivity transition (true 2x optical zoom at fov 8.5)")
-                .AppendLine("        scopeRT.fov = Lerp(smoothT, 18, 8.5)")
-                .AppendLine("        att.FOVModifier = Lerp(smoothT, 12, 24)")
-                .AppendLine("        self.AimFOV = att.FOVModifier")
-                .AppendLine("        self.AimViewModelFOV = Lerp(smoothT, 52, 44)")
-                .AppendLine("        self.OverrideAimMouseSens = smoothT > 0.05 and Lerp(smoothT, 0.95, 0.55) or nil")
-                .AppendLine("        self.SimpleTelescopicsFOV = Lerp(smoothT, 22, 11)")
-                .AppendLine("        self.BlurOnAim = smoothT > 0.5")
-                .AppendLine("        -- Drive j_flip_magnifier along the authentic IW7 flip curve & force bone-cache rebuild after SetAngles")
-                .AppendLine("        local vmModels = self.AttachmentModelsVM")
-                .AppendLine("        local data = vmModels and vmModels[att.name]")
-                .AppendLine("        if data then")
-                .AppendLine("            data.animated = true")
-                .AppendLine("            data._wmDirty = true")
-                .AppendLine("        end")
-                .AppendLine("        local ent = data and data.ent")
-                .AppendLine("        local aimingMain = self:canSeeThroughTelescopics(att.aimPos[1])")
-                .AppendLine("        local showPip = aimingMain and cur >= 0.35")
-                .AppendLine("        if IsValid(ent) then")
-                .AppendLine("            if ent._vmhFlipBone == nil then")
-                .AppendLine("                ent._vmhFlipBone = ent:LookupBone(\"j_flip_magnifier\") or false")
-                .AppendLine("            end")
-                .AppendLine("            if ent._vmhFlipBone ~= false then")
-                .AppendLine("                local deg")
-                .AppendLine("                if self._vmhAnimStart then")
-                .AppendLine("                    local dur = self._vmhAnimTo2x and 0.44 or 0.37")
-                .AppendLine("                    local af = (UnPredictedCurTime() - self._vmhAnimStart) / dur")
-                .AppendLine("                    deg = sampleCurve(self._vmhAnimTo2x and flipOnKeys or flipOffKeys, af)")
-                .AppendLine("                    if af >= 1 then self._vmhAnimStart = nil end")
-                .AppendLine("                else")
-                .AppendLine($"                    deg = {steadyDegExpr}")
-                .AppendLine("                end")
-                .AppendLine("                ent:ManipulateBoneAngles(ent._vmhFlipBone, Angle(deg, 0, 0))")
-                .AppendLine("                ent:InvalidateBoneCache()")
-                .AppendLine("            end")
-                .AppendLine("            if ent._rtSubMat == nil then")
-                .AppendLine("                ent._rtSubMat = false")
-                .AppendLine("                for idx, matName in ipairs(ent:GetMaterials()) do")
-                .AppendLine("                    if string.sub(matName, -3) == \"/rt\" or matName == \"rt\" then")
-                .AppendLine("                        ent._rtSubMat = idx - 1")
-                .AppendLine("                        break")
-                .AppendLine("                    end")
-                .AppendLine("                end")
-                .AppendLine("            end")
-                .AppendLine("            if ent._rtSubMat ~= false then")
-                .AppendLine("                local wantIdle = not showPip")
-                .AppendLine("                if ent._rtIdleActive ~= wantIdle then")
-                .AppendLine("                    ent._rtIdleActive = wantIdle")
-                .AppendLine($"                    ent:SetSubMaterial(ent._rtSubMat, wantIdle and \"{AttachmentPackMaterials}/digital_lens_idle\" or \"\")")
-                .AppendLine("                end")
-                .AppendLine("            end")
-                .AppendLine("        end")
-                .AppendLine("        if not showPip then return end")
-                .AppendLine("        self:renderTelescopicsRT(scopeRT)")
-                .AppendLine("    end");
+                .AppendLine()
+                .AppendLine("\tlocal function sampleCurve(keys, frac)")
+                .AppendLine("\t\tlocal n = #keys")
+                .AppendLine("\t\tlocal pos = math.Clamp(frac, 0, 1) * (n - 1) + 1")
+                .AppendLine("\t\tlocal i0 = math.floor(pos)")
+                .AppendLine("\t\tlocal i1 = math.min(i0 + 1, n)")
+                .AppendLine("\t\treturn Lerp(pos - i0, keys[i0], keys[i1])")
+                .AppendLine("\tend")
+                .AppendLine()
+                .AppendLine("\tlocal scopeRT = {")
+                .AppendLine("\t\tfov = 18,")
+                .AppendLine("\t\taimPos = att.aimPos[1],")
+                .AppendLine("\t\tshadowMaskConfig = att.shadowMaskConfig,")
+                .AppendLine("\t\tdrawReticle = function(wep, size)")
+                .AppendLine("\t\t\tlocal zf = wep._vmhZoomFrac == nil and 1 or wep._vmhZoomFrac")
+                .AppendLine("\t\t\tlocal alpha = math.Clamp((zf - 0.35) / 0.45, 0, 1) * 255")
+                .AppendLine("\t\t\tlocal rSize = size * 0.34")
+                .AppendLine("\t\t\tlocal ox = (size - rSize) * 0.5")
+                .AppendLine("\t\t\tlocal oy = (size - rSize) * 0.5 - size * 0.02")
+                .AppendLine("\t\t\tsurface.SetDrawColor(255, 255, 255, alpha)")
+                .AppendLine("\t\t\tsurface.SetTexture(reticle2x)")
+                .AppendLine("\t\t\tsurface.DrawTexturedRect(ox, oy, rSize, rSize)")
+                .AppendLine("\t\tend")
+                .AppendLine("\t}")
+                .AppendLine()
+                .AppendLine("\tfunction att:drawReticle()")
+                .AppendLine("\t\tlocal zf = self._vmhZoomFrac == nil and 1 or self._vmhZoomFrac")
+                .AppendLine("\t\tif zf >= 0.45 then return end")
+                .AppendLine($"\t\tself:drawSimpleReticle(att, self.{aimKey}Pos, self.{aimKey}Ang, 1)")
+                .AppendLine("\tend")
+                .AppendLine()
+                .AppendLine("\tfunction att:drawRenderTarget()")
+                .AppendLine("\t\tif self._vmhZoomed == nil then self._vmhZoomed = true self._vmhZoomFrac = 1 end")
+                .AppendLine("\t\tlocal owner = self:GetOwner()")
+                .AppendLine("\t\tlocal isAiming = self.dt and self.dt.State == CW_AIMING and not (self.dt and self.dt.M203Active)")
+                .AppendLine("\t\tlocal useDown = IsValid(owner) and owner:KeyDown(IN_USE)")
+                .AppendLine("\t\tlocal wantToggle = self._vmhPendingToggle")
+                .AppendLine("\t\tself._vmhPendingToggle = nil")
+                .AppendLine("\t\tif not wantToggle and isAiming and useDown and not self._vmhUseHeld then")
+                .AppendLine("\t\t\twantToggle = true")
+                .AppendLine("\t\tend")
+                .AppendLine("\t\tif wantToggle and isAiming and not (self.isReloading and self:isReloading()) then")
+                .AppendLine("\t\t\tself._vmhZoomed = not self._vmhZoomed")
+                .AppendLine("\t\t\tself._vmhAnimStart = UnPredictedCurTime()")
+                .AppendLine("\t\t\tself._vmhAnimTo2x = self._vmhZoomed")
+                .AppendLine("\t\t\tself.HighReadyLastUse = 0")
+                .AppendLine("\t\t\tself:EmitSound(\"CW_TAKEAIM\", 60, self._vmhZoomed and 115 or 95)")
+                .AppendLine("\t\tend")
+                .AppendLine("\t\tself._vmhUseHeld = useDown")
+                .AppendLine("\t\tlocal target = self._vmhZoomed and 1 or 0")
+                .AppendLine("\t\tlocal dt = (FrameTimeCW20 and FrameTimeCW20()) or FrameTime()")
+                .AppendLine("\t\tlocal cur = self._vmhZoomFrac == nil and 1 or self._vmhZoomFrac")
+                .AppendLine("\t\tlocal rate = self._vmhZoomed and (1 / 0.34) or (1 / 0.28)")
+                .AppendLine("\t\tcur = math.Approach(cur, target, dt * rate)")
+                .AppendLine("\t\tself._vmhZoomFrac = cur")
+                .AppendLine("\t\tlocal smoothT = cur * cur * (3 - 2 * cur)")
+                .AppendLine("\t\t-- Smooth 1x <-> 2x magnification & sensitivity transition (~2x optical zoom at fov 18)")
+                .AppendLine("\t\tscopeRT.fov = Lerp(smoothT, 28, 18)")
+                .AppendLine("\t\tself.ZoomAmount = Lerp(smoothT, 10, 16)")
+                .AppendLine("\t\tself.AimViewModelFOV = Lerp(smoothT, 60, 56)")
+                .AppendLine("\t\tself.OverrideAimMouseSens = smoothT > 0.05 and Lerp(smoothT, 0.95, 0.65) or nil")
+                .AppendLine("\t\tself.SimpleTelescopicsFOV = Lerp(smoothT, 22, 16)")
+                .AppendLine("\t\tself.BlurOnAim = smoothT > 0.5")
+                .AppendLine("\t\t-- Drive j_flip_magnifier along the authentic IW7 flip curve & force bone-cache rebuild after SetAngles")
+                .AppendLine("\t\tlocal vmModels = self.AttachmentModelsVM")
+                .AppendLine("\t\tlocal data = vmModels and vmModels[att.name]")
+                .AppendLine("\t\tif data then")
+                .AppendLine("\t\t\tdata.animated = true")
+                .AppendLine("\t\t\tdata._wmDirty = true")
+                .AppendLine("\t\tend")
+                .AppendLine("\t\tlocal ent = data and data.ent")
+                .AppendLine("\t\tlocal aimingMain = self:canSeeThroughTelescopics(att.aimPos[1])")
+                .AppendLine("\t\tlocal showPip = aimingMain and cur >= 0.35")
+                .AppendLine("\t\tif IsValid(ent) then")
+                .AppendLine("\t\t\tif ent._vmhFlipBone == nil then")
+                .AppendLine("\t\t\t\tent._vmhFlipBone = ent:LookupBone(\"j_flip_magnifier\") or false")
+                .AppendLine("\t\t\tend")
+                .AppendLine("\t\t\tif ent._vmhFlipBone ~= false then")
+                .AppendLine("\t\t\t\tlocal deg")
+                .AppendLine("\t\t\t\tif self._vmhAnimStart then")
+                .AppendLine("\t\t\t\t\tlocal dur = self._vmhAnimTo2x and 0.44 or 0.37")
+                .AppendLine("\t\t\t\t\tlocal af = (UnPredictedCurTime() - self._vmhAnimStart) / dur")
+                .AppendLine("\t\t\t\t\tdeg = sampleCurve(self._vmhAnimTo2x and flipOnKeys or flipOffKeys, af)")
+                .AppendLine("\t\t\t\t\tif af >= 1 then self._vmhAnimStart = nil end")
+                .AppendLine("\t\t\t\telse")
+                .AppendLine($"\t\t\t\t\tdeg = {steadyDegExpr}")
+                .AppendLine("\t\t\t\tend")
+                .AppendLine("\t\t\t\tent:ManipulateBoneAngles(ent._vmhFlipBone, Angle(deg, 0, 0))")
+                .AppendLine("\t\t\t\tent:InvalidateBoneCache()")
+                .AppendLine("\t\t\tend")
+                .AppendLine("\t\t\tif ent._rtSubMat == nil then")
+                .AppendLine("\t\t\t\tent._rtSubMat = false")
+                .AppendLine("\t\t\t\tfor idx, matName in ipairs(ent:GetMaterials()) do")
+                .AppendLine("\t\t\t\t\tif string.sub(matName, -3) == \"/rt\" or matName == \"rt\" then")
+                .AppendLine("\t\t\t\t\t\tent._rtSubMat = idx - 1")
+                .AppendLine("\t\t\t\t\t\tbreak")
+                .AppendLine("\t\t\t\t\tend")
+                .AppendLine("\t\t\t\tend")
+                .AppendLine("\t\t\tend")
+                .AppendLine("\t\t\tif ent._rtSubMat ~= false then")
+                .AppendLine("\t\t\t\tlocal wantIdle = not showPip")
+                .AppendLine("\t\t\t\tif ent._rtIdleActive ~= wantIdle then")
+                .AppendLine("\t\t\t\t\tent._rtIdleActive = wantIdle")
+                .AppendLine($"\t\t\t\t\tent:SetSubMaterial(ent._rtSubMat, wantIdle and \"{AttachmentPackMaterials}/digital_lens_idle\" or \"\")")
+                .AppendLine("\t\t\t\tend")
+                .AppendLine("\t\t\tend")
+                .AppendLine("\t\tend")
+                .AppendLine("\t\tif not showPip then return end")
+                .AppendLine("\t\tself:renderTelescopicsRT(scopeRT)")
+                .AppendLine("\tend");
         }
         else
         {
             var (c, u, v) = pip!.Value;
-            var isThermal = token.Contains("therm", StringComparison.OrdinalIgnoreCase);
             // Per-reticle calibrated COD13 scale & vertical centering inside the PiP lens RT.
             var (retScale, retYShift, fixedLensScale) = reticle switch
             {
@@ -1635,202 +1699,216 @@ public static partial class QcProjectGenerator
             };
             if (backup is { } bk2)
             {
-                sb.AppendLine("    att.description = {")
-                    .AppendLine("        [1] = {t = \"Provides magnified digital optic.\", c = CustomizableWeaponry.textColors.POSITIVE},")
-                    .AppendLine("        [2] = {t = \"Has right-side backup sight. Hold USE while aiming to toggle.\", c = CustomizableWeaponry.textColors.POSITIVE}")
-                    .AppendLine("    }");
+                sb.AppendLine("\tatt.description = {")
+                    .AppendLine("\t\t[1] = {t = \"Provides magnified digital optic.\", c = CustomizableWeaponry.textColors.POSITIVE},")
+                    .AppendLine("\t\t[2] = {t = \"Has right-side backup sight. Hold USE while aiming to toggle.\", c = CustomizableWeaponry.textColors.POSITIVE}")
+                    .AppendLine("\t}");
                 if (bk2.Aperture.Count > 0)
                 {
-                    sb.AppendLine($"    local backupRetMat = Material(\"{bk2.Reticle}\")")
-                        .AppendLine("    local backupStencilMat = CreateMaterial(\"cw25_canted_stencil_\" .. att.name, \"UnlitGeneric\", {[\"$basetexture\"] = \"color/white\", [\"$model\"] = \"1\"})")
-                        .AppendLine("    local backupTris = {")
-                        .AppendLine(string.Join(",\n", bk2.Aperture.Select(pt => "        " + V(pt))))
-                        .AppendLine("    }")
-                        .AppendLine("    local backupWhite = Color(255, 255, 255, 255)")
-                        .AppendLine("    local backupMatrix = Matrix()")
-                        .AppendLine("    function att:drawReticle()")
-                        .AppendLine("        if not (self.isUsingBackupSights and self:isUsingBackupSights()) then return end")
-                        .AppendLine("        if not self:isReticleActive() or self:isReloading() then return end")
-                        .AppendLine("        local state = self.dt and self.dt.State")
-                        .AppendLine("        if state == CW_CUSTOMIZE or state == CW_HOLSTER_START then return end")
-                        .AppendLine("        local vm = self.CW_VM")
-                        .AppendLine("        local data = self.AttachmentModelsVM and self.AttachmentModelsVM[att.name]")
-                        .AppendLine("        local ent = data and data.ent")
-                        .AppendLine("        local bk = self.BackupSights and self.BackupSights[att.name]")
-                        .AppendLine("        if not (IsValid(vm) and IsValid(ent) and bk) then return end")
-                        .AppendLine("        local ang = vm:GetAngles()")
-                        .AppendLine("        local zero = bk[2]")
-                        .AppendLine("        if zero then")
-                        .AppendLine("            ang:RotateAroundAxis(ang:Forward(), -zero.z)")
-                        .AppendLine("            ang:RotateAroundAxis(ang:Up(), -zero.y)")
-                        .AppendLine("            ang:RotateAroundAxis(ang:Right(), -zero.x)")
-                        .AppendLine("        end")
-                        .AppendLine("        local p = EyePos() + ang:Forward() * 100")
-                        .AppendLine("        local r = ang:Right() * 0.65")
-                        .AppendLine("        local up = ang:Up() * 0.65")
-                        .AppendLine("        render.SetStencilWriteMask(0xFF)")
-                        .AppendLine("        render.SetStencilTestMask(0xFF)")
-                        .AppendLine("        render.SetStencilReferenceValue(1)")
-                        .AppendLine("        render.SetStencilCompareFunction(STENCIL_ALWAYS)")
-                        .AppendLine("        render.SetStencilPassOperation(STENCIL_REPLACE)")
-                        .AppendLine("        render.SetStencilFailOperation(STENCIL_KEEP)")
-                        .AppendLine("        render.SetStencilZFailOperation(STENCIL_KEEP)")
-                        .AppendLine("        render.ClearStencil()")
-                        .AppendLine("        render.SetStencilEnable(true)")
-                        .AppendLine("        render.OverrideColorWriteEnable(true, false)")
-                        .AppendLine("        render.OverrideAlphaWriteEnable(true, false)")
-                        .AppendLine("        render.SetMaterial(backupStencilMat)")
-                        .AppendLine("        backupMatrix:Identity()")
-                        .AppendLine("        backupMatrix:Translate(ent:GetPos())")
-                        .AppendLine("        backupMatrix:Rotate(ent:GetAngles())")
-                        .AppendLine("        cam.PushModelMatrix(backupMatrix)")
-                        .AppendLine("            mesh.Begin(MATERIAL_TRIANGLES, #backupTris / 3)")
-                        .AppendLine("            for i = 1, #backupTris do mesh.Position(backupTris[i]) mesh.AdvanceVertex() end")
-                        .AppendLine("            mesh.End()")
-                        .AppendLine("        cam.PopModelMatrix()")
-                        .AppendLine("        render.OverrideAlphaWriteEnable(false, false)")
-                        .AppendLine("        render.OverrideColorWriteEnable(false, false)")
-                        .AppendLine("        render.SetStencilCompareFunction(STENCIL_EQUAL)")
-                        .AppendLine("        render.SetStencilPassOperation(STENCIL_KEEP)")
-                        .AppendLine("        cam.IgnoreZ(true)")
-                        .AppendLine("            render.SetMaterial(backupRetMat)")
-                        .AppendLine("            render.DrawQuad(p - r + up, p + r + up, p + r - up, p - r - up, backupWhite)")
-                        .AppendLine("            render.DrawQuad(p - r + up, p + r + up, p + r - up, p - r - up, backupWhite)")
-                        .AppendLine("        cam.IgnoreZ(false)")
-                        .AppendLine("        render.SetStencilEnable(false)")
-                        .AppendLine("    end");
+                    sb.AppendLine()
+                        .AppendLine($"\tlocal backupRetMat = Material(\"{bk2.Reticle}\")")
+                        .AppendLine("\tlocal backupStencilMat = CreateMaterial(\"cw25_canted_stencil_\" .. att.name, \"UnlitGeneric\", {[\"$basetexture\"] = \"color/white\", [\"$model\"] = \"1\"})")
+                        .AppendLine($"\tlocal backupTris = {FormatEllipseAperture(bk2.Aperture)}")
+                        .AppendLine("\tlocal backupWhite = Color(255, 255, 255, 255)")
+                        .AppendLine("\tlocal backupMatrix = Matrix()")
+                        .AppendLine()
+                        .AppendLine("\tfunction att:drawReticle()")
+                        .AppendLine("\t\tif not (self.isUsingBackupSights and self:isUsingBackupSights()) then return end")
+                        .AppendLine("\t\tif not self:isReticleActive() or self:isReloading() then return end")
+                        .AppendLine("\t\tlocal state = self.dt and self.dt.State")
+                        .AppendLine("\t\tif state == CW_CUSTOMIZE or state == CW_HOLSTER_START then return end")
+                        .AppendLine("\t\tlocal vm = self.CW_VM")
+                        .AppendLine("\t\tlocal data = self.AttachmentModelsVM and self.AttachmentModelsVM[att.name]")
+                        .AppendLine("\t\tlocal ent = data and data.ent")
+                        .AppendLine("\t\tlocal bk = self.BackupSights and self.BackupSights[att.name]")
+                        .AppendLine("\t\tif not (IsValid(vm) and IsValid(ent) and bk) then return end")
+                        .AppendLine("\t\tlocal ang = vm:GetAngles()")
+                        .AppendLine("\t\tlocal zero = bk[2]")
+                        .AppendLine("\t\tif zero then")
+                        .AppendLine("\t\t\tang:RotateAroundAxis(ang:Forward(), -zero.z)")
+                        .AppendLine("\t\t\tang:RotateAroundAxis(ang:Up(), -zero.y)")
+                        .AppendLine("\t\t\tang:RotateAroundAxis(ang:Right(), -zero.x)")
+                        .AppendLine("\t\tend")
+                        .AppendLine("\t\tlocal p = EyePos() + ang:Forward() * 100")
+                        .AppendLine("\t\tlocal r = ang:Right() * 0.65")
+                        .AppendLine("\t\tlocal up = ang:Up() * 0.65")
+                        .AppendLine("\t\trender.SetStencilWriteMask(0xFF)")
+                        .AppendLine("\t\trender.SetStencilTestMask(0xFF)")
+                        .AppendLine("\t\trender.SetStencilReferenceValue(1)")
+                        .AppendLine("\t\trender.SetStencilCompareFunction(STENCIL_ALWAYS)")
+                        .AppendLine("\t\trender.SetStencilPassOperation(STENCIL_REPLACE)")
+                        .AppendLine("\t\trender.SetStencilFailOperation(STENCIL_KEEP)")
+                        .AppendLine("\t\trender.SetStencilZFailOperation(STENCIL_KEEP)")
+                        .AppendLine("\t\trender.ClearStencil()")
+                        .AppendLine("\t\trender.SetStencilEnable(true)")
+                        .AppendLine("\t\trender.OverrideColorWriteEnable(true, false)")
+                        .AppendLine("\t\trender.OverrideAlphaWriteEnable(true, false)")
+                        .AppendLine("\t\trender.SetMaterial(backupStencilMat)")
+                        .AppendLine("\t\tbackupMatrix:Identity()")
+                        .AppendLine("\t\tbackupMatrix:Translate(ent:GetPos())")
+                        .AppendLine("\t\tbackupMatrix:Rotate(ent:GetAngles())")
+                        .AppendLine("\t\tcam.PushModelMatrix(backupMatrix)")
+                        .AppendLine("\t\t\tmesh.Begin(MATERIAL_TRIANGLES, #backupTris / 3)")
+                        .AppendLine("\t\t\tfor i = 1, #backupTris do mesh.Position(backupTris[i]) mesh.AdvanceVertex() end")
+                        .AppendLine("\t\t\tmesh.End()")
+                        .AppendLine("\t\tcam.PopModelMatrix()")
+                        .AppendLine("\t\trender.OverrideAlphaWriteEnable(false, false)")
+                        .AppendLine("\t\trender.OverrideColorWriteEnable(false, false)")
+                        .AppendLine("\t\trender.SetStencilCompareFunction(STENCIL_EQUAL)")
+                        .AppendLine("\t\trender.SetStencilPassOperation(STENCIL_KEEP)")
+                        .AppendLine("\t\tcam.IgnoreZ(true)")
+                        .AppendLine("\t\t\trender.SetMaterial(backupRetMat)")
+                        .AppendLine("\t\t\trender.DrawQuad(p - r + up, p + r + up, p + r - up, p - r - up, backupWhite)")
+                        .AppendLine("\t\t\trender.DrawQuad(p - r + up, p + r + up, p + r - up, p - r - up, backupWhite)")
+                        .AppendLine("\t\tcam.IgnoreZ(false)")
+                        .AppendLine("\t\trender.SetStencilEnable(false)")
+                        .AppendLine("\tend");
                 }
             }
-            sb.AppendLine("    CustomizableWeaponry.pipScopeLenses = CustomizableWeaponry.pipScopeLenses or {}")
-                .AppendLine($"    CustomizableWeaponry.pipScopeLenses[\"models/{AttachmentPackModels}{className}.mdl\"] = {{")
-                .AppendLine($"        bone = \"{mount}\",")
-                .AppendLine($"        center = {V(c)},")
-                .AppendLine($"        uAxis = {V(u)},")
-                .AppendLine($"        vAxis = {V(v)},")
-                .AppendLine("    }")
-                .AppendLine($"    local reticle = surface.GetTextureID(\"{reticle}\")")
-                .AppendLine($"    local blankMask = surface.GetTextureID(\"{AttachmentPackMaterials}/reticles/blank_shadow_mask\")")
-                .AppendLine("    att.newTelescopicsFOV = true")
-                .AppendLine("    att.shadowMaskConfig = {")
-                .AppendLine("        textureID = blankMask,")
-                .AppendLine("        w = 768, h = 768, wOff = 2048, hOff = 2048,")
-                .AppendLine("        maxOffset = 0, maskMaxStrength = 0, maxZoom = 0,")
-                .AppendLine("        posX = 1, posY = 1, flipAngles = false")
-                .AppendLine("    }")
-                .AppendLine("    local scopeRT = {")
-                .AppendLine($"        fov = {N(fov)},")
-                .AppendLine("        aimPos = att.aimPos[1],")
-                .AppendLine("        shadowMaskConfig = att.shadowMaskConfig,")
-                .AppendLine("        drawReticle = function(wep, size)")
-                .AppendLine("            surface.SetDrawColor(255, 255, 255, 255)")
-                .AppendLine("            surface.SetTexture(reticle)");
+            sb.AppendLine()
+                .AppendLine("\tCustomizableWeaponry.pipScopeLenses = CustomizableWeaponry.pipScopeLenses or {}")
+                .AppendLine($"\tCustomizableWeaponry.pipScopeLenses[\"models/{AttachmentPackModels}{className}.mdl\"] = {{")
+                .AppendLine($"\t\tbone = \"{mount}\",")
+                .AppendLine($"\t\tcenter = {V(c)},")
+                .AppendLine($"\t\tuAxis = {V(u)},")
+                .AppendLine($"\t\tvAxis = {V(v)},")
+                .AppendLine("\t}")
+                .AppendLine()
+                .AppendLine($"\tlocal reticle = surface.GetTextureID(\"{reticle}\")")
+                .AppendLine($"\tlocal blankMask = surface.GetTextureID(\"{AttachmentPackMaterials}/reticles/blank_shadow_mask\")")
+                .AppendLine("\tatt.zoomTextures = {[1] = {tex = reticle, offset = {0, 1}}}")
+                .AppendLine("\tatt.newTelescopicsFOV = true")
+                .AppendLine("\tatt.shadowMaskConfig = {")
+                .AppendLine("\t\ttextureID = blankMask,")
+                .AppendLine("\t\tw = 768, h = 768, wOff = 2048, hOff = 2048,")
+                .AppendLine("\t\tmaxOffset = 0, maskMaxStrength = 0, maxZoom = 0,")
+                .AppendLine("\t\tposX = 1, posY = 1, flipAngles = false")
+                .AppendLine("\t}")
+                .AppendLine()
+                .AppendLine("\tlocal scopeRT = {")
+                .AppendLine($"\t\tfov = {N(fov)},")
+                .AppendLine("\t\taimPos = att.aimPos[1],")
+                .AppendLine("\t\tshadowMaskConfig = att.shadowMaskConfig,")
+                .AppendLine("\t\tdrawReticle = function(wep, size)")
+                .AppendLine("\t\t\tsurface.SetDrawColor(255, 255, 255, 255)")
+                .AppendLine("\t\t\tsurface.SetTexture(reticle)");
             var nativeSide = ReticleNativeSide.TryGetValue(reticle, out var ns) ? ns : 0;
             if (!fixedLensScale && nativeSide > 0)
             {
                 var yShift = retYShift / retScale;
-                sb.AppendLine($"            local rs = CodIW7Reticle and CodIW7Reticle.Side(wep, size, {nativeSide}) or size * {N(retScale)}")
-                    .AppendLine("            local ox = (size - rs) * 0.5")
-                    .AppendLine($"            local oy = (size - rs) * 0.5 + rs * {N(yShift)}")
-                    .AppendLine("            surface.DrawTexturedRect(ox, oy, rs, rs)");
+                sb.AppendLine($"\t\t\tlocal rs = CodIW7Reticle and CodIW7Reticle.Side(wep, size, {nativeSide}) or size * {N(retScale)}")
+                    .AppendLine("\t\t\tlocal ox = (size - rs) * 0.5")
+                    .AppendLine($"\t\t\tlocal oy = (size - rs) * 0.5 + rs * {N(yShift)}")
+                    .AppendLine("\t\t\tsurface.DrawTexturedRect(ox, oy, rs, rs)");
             }
             else if (MathF.Abs(retScale - 1f) < 0.001f && MathF.Abs(retYShift) < 0.001f)
             {
-                sb.AppendLine("            surface.DrawTexturedRect(0, 0, size, size)");
+                sb.AppendLine("\t\t\tsurface.DrawTexturedRect(0, 0, size, size)");
             }
             else
             {
-                sb.AppendLine($"            local rs = size * {N(retScale)}")
-                    .AppendLine("            local ox = (size - rs) * 0.5")
-                    .AppendLine($"            local oy = (size - rs) * 0.5 + size * {N(retYShift)}")
-                    .AppendLine("            surface.DrawTexturedRect(ox, oy, rs, rs)");
+                sb.AppendLine($"\t\t\tlocal rs = size * {N(retScale)}")
+                    .AppendLine("\t\t\tlocal ox = (size - rs) * 0.5")
+                    .AppendLine($"\t\t\tlocal oy = (size - rs) * 0.5 + size * {N(retYShift)}")
+                    .AppendLine("\t\t\tsurface.DrawTexturedRect(ox, oy, rs, rs)");
             }
-            sb.AppendLine("        end")
-                .AppendLine("    }")
-                .AppendLine("    function att:drawRenderTarget()")
-                .AppendLine("        local aimingMain = self:canSeeThroughTelescopics(att.aimPos[1])")
-                .AppendLine("        local vmModels = self.AttachmentModelsVM")
-                .AppendLine("        local data = vmModels and vmModels[att.name]")
-                .AppendLine("        local ent = data and data.ent")
-                .AppendLine("        if IsValid(ent) then")
-                .AppendLine("            if ent._rtSubMat == nil then")
-                .AppendLine("                ent._rtSubMat = false")
-                .AppendLine("                for idx, matName in ipairs(ent:GetMaterials()) do")
-                .AppendLine("                    if string.sub(matName, -3) == \"/rt\" or matName == \"rt\" then")
-                .AppendLine("                        ent._rtSubMat = idx - 1")
-                .AppendLine("                        break")
-                .AppendLine("                    end")
-                .AppendLine("                end")
-                .AppendLine("            end")
-                .AppendLine("            if ent._rtSubMat ~= false then")
-                .AppendLine("                local wantIdle = not aimingMain")
-                .AppendLine("                if ent._rtIdleActive ~= wantIdle then")
-                .AppendLine("                    ent._rtIdleActive = wantIdle")
-                .AppendLine($"                    ent:SetSubMaterial(ent._rtSubMat, wantIdle and \"{AttachmentPackMaterials}/digital_lens_idle\" or \"\")")
-                .AppendLine("                end")
-                .AppendLine("            end")
-                .AppendLine("        end")
-                .AppendLine("        if not aimingMain then return end");
+            sb.AppendLine("\t\tend")
+                .AppendLine("\t}")
+                .AppendLine()
+                .AppendLine("\tfunction att:drawRenderTarget()")
+                .AppendLine("\t\tlocal aimingMain = self:canSeeThroughTelescopics(att.aimPos[1])")
+                .AppendLine("\t\tlocal vmModels = self.AttachmentModelsVM")
+                .AppendLine("\t\tlocal data = vmModels and vmModels[att.name]")
+                .AppendLine("\t\tlocal ent = data and data.ent")
+                .AppendLine("\t\tif IsValid(ent) then")
+                .AppendLine("\t\t\tif ent._rtSubMat == nil then")
+                .AppendLine("\t\t\t\tent._rtSubMat = false")
+                .AppendLine("\t\t\t\tfor idx, matName in ipairs(ent:GetMaterials()) do")
+                .AppendLine("\t\t\t\t\tif string.sub(matName, -3) == \"/rt\" or matName == \"rt\" then")
+                .AppendLine("\t\t\t\t\t\tent._rtSubMat = idx - 1")
+                .AppendLine("\t\t\t\t\t\tbreak")
+                .AppendLine("\t\t\t\t\tend")
+                .AppendLine("\t\t\t\tend")
+                .AppendLine("\t\t\tend")
+                .AppendLine("\t\t\tif ent._rtSubMat ~= false then")
+                .AppendLine("\t\t\t\tlocal wantIdle = not aimingMain")
+                .AppendLine("\t\t\t\tif ent._rtIdleActive ~= wantIdle then")
+                .AppendLine("\t\t\t\t\tent._rtIdleActive = wantIdle")
+                .AppendLine($"\t\t\t\t\tent:SetSubMaterial(ent._rtSubMat, wantIdle and \"{AttachmentPackMaterials}/digital_lens_idle\" or \"\")")
+                .AppendLine("\t\t\t\tend")
+                .AppendLine("\t\t\tend")
+                .AppendLine("\t\tend")
+                .AppendLine("\t\tif not aimingMain then return end");
             if (isThermal)
-                sb.AppendLine("        if CodIW7Reticle and CodIW7Reticle.RenderThermal then CodIW7Reticle.RenderThermal(self, scopeRT) else self:renderTelescopicsRT(scopeRT) end");
+                sb.AppendLine("\t\tif CodIW7Reticle and CodIW7Reticle.RenderThermal then CodIW7Reticle.RenderThermal(self, scopeRT) else self:renderTelescopicsRT(scopeRT) end");
             else
-                sb.AppendLine("        self:renderTelescopicsRT(scopeRT)");
-            sb.AppendLine("    end");
+                sb.AppendLine("\t\tself:renderTelescopicsRT(scopeRT)");
+            sb.AppendLine("\tend");
         }
         sb.AppendLine("end");
         if (isVmh)
         {
-            sb.AppendLine("function att:attachFunc()")
-                .AppendLine("    self._vmhZoomed = true")
-                .AppendLine("    self._vmhZoomFrac = 1")
-                .AppendLine("    self._vmhAnimStart = nil")
-                .AppendLine("    att.FOVModifier = 24")
-                .AppendLine("    self.OverrideAimMouseSens = 0.55")
-                .AppendLine("    self.SimpleTelescopicsFOV = 11")
-                .AppendLine("    self.AimViewModelFOV = 44")
-                .AppendLine("    self.BlurOnAim = true")
+            sb.AppendLine()
+                .AppendLine("function att:attachFunc()")
+                .AppendLine("\tself._vmhZoomed = true")
+                .AppendLine("\tself._vmhZoomFrac = 1")
+                .AppendLine("\tself._vmhAnimStart = nil")
+                .AppendLine("\tself.OverrideAimMouseSens = 0.65")
+                .AppendLine("\tself.SimpleTelescopicsFOV = 16")
+                .AppendLine("\tself.AimViewModelFOV = 56")
+                .AppendLine("\tself.ZoomAmount = 16")
+                .AppendLine("\tself.BlurOnAim = true")
+                .AppendLine("\tself.ZoomTextures = att.zoomTextures")
                 .AppendLine("end")
+                .AppendLine()
                 .AppendLine("function att:detachFunc()")
-                .AppendLine("    local data = CLIENT and self.AttachmentModelsVM and self.AttachmentModelsVM[att.name]")
-                .AppendLine("    if data and IsValid(data.ent) then")
-                .AppendLine("        if data.ent._rtSubMat then")
-                .AppendLine("            data.ent:SetSubMaterial(data.ent._rtSubMat, \"\")")
-                .AppendLine("            data.ent._rtIdleActive = nil")
-                .AppendLine("        end")
-                .AppendLine("        if data.ent._vmhFlipBone then")
-                .AppendLine("            data.ent:ManipulateBoneAngles(data.ent._vmhFlipBone, Angle(0, 0, 0))")
-                .AppendLine("        end")
-                .AppendLine("    end")
-                .AppendLine("    self._vmhZoomed = nil")
-                .AppendLine("    self._vmhZoomFrac = nil")
-                .AppendLine("    self._vmhAnimStart = nil")
-                .AppendLine("    att.FOVModifier = 24")
-                .AppendLine("    self.OverrideAimMouseSens = nil")
-                .AppendLine("    self.SimpleTelescopicsFOV = nil")
-                .AppendLine("    self.AimViewModelFOV = self.AimViewModelFOV_Orig")
-                .AppendLine("    self.BlurOnAim = false")
+                .AppendLine("\tlocal data = CLIENT and self.AttachmentModelsVM and self.AttachmentModelsVM[att.name]")
+                .AppendLine("\tif data and IsValid(data.ent) then")
+                .AppendLine("\t\tif data.ent._rtSubMat then")
+                .AppendLine("\t\t\tdata.ent:SetSubMaterial(data.ent._rtSubMat, \"\")")
+                .AppendLine("\t\t\tdata.ent._rtIdleActive = nil")
+                .AppendLine("\t\tend")
+                .AppendLine("\t\tif data.ent._vmhFlipBone then")
+                .AppendLine("\t\t\tdata.ent:ManipulateBoneAngles(data.ent._vmhFlipBone, Angle(0, 0, 0))")
+                .AppendLine("\t\tend")
+                .AppendLine("\tend")
+                .AppendLine("\tself._vmhZoomed = nil")
+                .AppendLine("\tself._vmhZoomFrac = nil")
+                .AppendLine("\tself._vmhAnimStart = nil")
+                .AppendLine("\tself.OverrideAimMouseSens = nil")
+                .AppendLine("\tself.SimpleTelescopicsFOV = nil")
+                .AppendLine("\tself.AimViewModelFOV = self.AimViewModelFOV_Orig")
+                .AppendLine("\tself.ZoomAmount = self.ZoomAmount_Orig")
+                .AppendLine("\tself.BlurOnAim = false")
+                .AppendLine("\tself.ZoomTextures = nil")
                 .AppendLine("end");
         }
         else if (optic)
         {
-            sb.AppendLine("function att:attachFunc()")
-                .AppendLine("    self.OverrideAimMouseSens = 0.35")
-                .AppendLine($"    self.SimpleTelescopicsFOV = {N(fov + 2)}")
-                .AppendLine("    self.AimViewModelFOV = 48")
-                .AppendLine("    self.BlurOnAim = true")
+            sb.AppendLine()
+                .AppendLine("function att:attachFunc()")
+                .AppendLine("\tself.OverrideAimMouseSens = 0.35")
+                .AppendLine($"\tself.SimpleTelescopicsFOV = {N(fov + 2)}")
+                .AppendLine($"\tself.AimViewModelFOV = {(isThermal ? 56 : 48)}")
+                .AppendLine("\tself.BlurOnAim = true")
+                .AppendLine("\tself.ZoomTextures = att.zoomTextures")
                 .AppendLine("end")
+                .AppendLine()
                 .AppendLine("function att:detachFunc()")
-                .AppendLine("    local data = CLIENT and self.AttachmentModelsVM and self.AttachmentModelsVM[att.name]")
-                .AppendLine("    if data and IsValid(data.ent) and data.ent._rtSubMat then")
-                .AppendLine("        data.ent:SetSubMaterial(data.ent._rtSubMat, \"\")")
-                .AppendLine("        data.ent._rtIdleActive = nil")
-                .AppendLine("    end")
-                .AppendLine("    self.OverrideAimMouseSens = nil")
-                .AppendLine("    self.SimpleTelescopicsFOV = nil")
-                .AppendLine("    self.AimViewModelFOV = self.AimViewModelFOV_Orig")
-                .AppendLine("    self.BlurOnAim = false")
+                .AppendLine("\tlocal data = CLIENT and self.AttachmentModelsVM and self.AttachmentModelsVM[att.name]")
+                .AppendLine("\tif data and IsValid(data.ent) and data.ent._rtSubMat then")
+                .AppendLine("\t\tdata.ent:SetSubMaterial(data.ent._rtSubMat, \"\")")
+                .AppendLine("\t\tdata.ent._rtIdleActive = nil")
+                .AppendLine("\tend")
+                .AppendLine("\tself.OverrideAimMouseSens = nil")
+                .AppendLine("\tself.SimpleTelescopicsFOV = nil")
+                .AppendLine("\tself.AimViewModelFOV = self.AimViewModelFOV_Orig")
+                .AppendLine("\tself.BlurOnAim = false")
+                .AppendLine("\tself.ZoomTextures = nil")
                 .AppendLine("end");
         }
-        sb.AppendLine("CustomizableWeaponry:registerAttachment(att)");
+        sb.AppendLine()
+            .AppendLine("CustomizableWeaponry:registerAttachment(att)");
         return sb.ToString();
     }
 
@@ -1853,20 +1931,23 @@ public static partial class QcProjectGenerator
                 : "{RecoilMult = -0.12, VelocitySensitivityMult = -0.1}";
         }
         sb.AppendLine($"att.statModifiers = {statBlock}");
-        sb.AppendLine("if CLIENT then")
-            .AppendLine("end");
         if (isSilencer)
         {
-            sb.AppendLine("function att:attachFunc()")
-                .AppendLine("    self:updateSoundTo(self.FireSoundSuppressed, CustomizableWeaponry.sounds.SUPPRESSED)")
-                .AppendLine("    self.dt.Suppressed = true")
+            sb.AppendLine()
+                .AppendLine("if CLIENT then")
+                .AppendLine("\tatt.description = {[1] = {t = \"Decreases firing noise.\", c = CustomizableWeaponry.textColors.POSITIVE}}")
                 .AppendLine("end")
+                .AppendLine()
+                .AppendLine("function att:attachFunc()")
+                .AppendLine("\tself.dt.Suppressed = true")
+                .AppendLine("end")
+                .AppendLine()
                 .AppendLine("function att:detachFunc()")
-                .AppendLine("    self:restoreSound()")
-                .AppendLine("    self.dt.Suppressed = false")
+                .AppendLine("\tself:resetSuppressorStatus()")
                 .AppendLine("end");
         }
-        sb.AppendLine("CustomizableWeaponry:registerAttachment(att)");
+        sb.AppendLine()
+            .AppendLine("CustomizableWeaponry:registerAttachment(att)");
         return sb.ToString();
     }
 }

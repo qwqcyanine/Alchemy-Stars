@@ -106,6 +106,10 @@ public sealed class WorkspaceQcSettings
     public string PrintName { get; set; } = string.Empty;
     /// <summary>CW 2.5 SWEP.Author; empty = "Alchemy Stars".</summary>
     public string Author { get; set; } = string.Empty;
+    /// <summary>Split CW 2.5 addon output into shared content + per-category addon folders.</summary>
+    public bool SplitAddonsByCategory { get; set; } = true;
+    /// <summary>Prefix for split CW 2.5 addon folders (e.g. cw25_iw7 -> cw25_iw7_shared, cw25_iw7_smgs...).</summary>
+    public string AddonPackPrefix { get; set; } = "cw25_iw7";
     public int Target { get; set; } = (int)QcTarget.MwBase;
     public int MwLayout { get; set; }
     public float WalkScale { get; set; } = 1;

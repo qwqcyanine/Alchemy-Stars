@@ -11,5 +11,5 @@ SWEP.Category = "CW 2.5 - CoD Base"
 SWEP.Author = "Alchemy Stars"
 
 if CodCw25Runtime and CodCw25Runtime.ApplyBaseSwep then
-    CodCw25Runtime.ApplyBaseSwep(SWEP)
+	CodCw25Runtime.ApplyBaseSwep(SWEP)
 end

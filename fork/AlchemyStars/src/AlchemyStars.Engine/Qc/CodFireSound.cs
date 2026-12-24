@@ -128,8 +128,8 @@ public static partial class CodFireSound
                 var pitchHi = !suppressed && heavyMinigun ? 101 : 105;
                 var soundExpr = paths.Length == 1
                     ? $"\"{paths[0]}\""
-                    : "{\n" + string.Join(",\n", paths.Select(path => $"    \"{path}\"")) + "\n}";
-                lua.AppendLine().AppendLine($"CustomizableWeaponry:addFireSound(\"{alias}\", {soundExpr}, 1, {level}, CHAN_WEAPON, {pitchLo}, {pitchHi})");
+                    : "{\n" + string.Join(",\n", paths.Select(path => $"\t\"{path}\"")) + "\n}";
+                lua.AppendLine($"CustomizableWeaponry:addFireSound(\"{alias}\", {soundExpr}, 1, {level}, CHAN_WEAPON, {pitchLo}, {pitchHi})");
                 continue;
             }
             // MW Base official fire aliases: CHAN_WEAPON + 1, level 140, slight pitch spread (mw_sounds_ar_akilo47.lua).

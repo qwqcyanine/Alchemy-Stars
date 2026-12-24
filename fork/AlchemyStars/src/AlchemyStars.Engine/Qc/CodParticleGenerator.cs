@@ -7,7 +7,7 @@ namespace AlchemyStars.Engine;
 /// Authoring &amp; binary DMX v2 / PCF v1 writer for Source Engine weapon muzzleflash particle systems,
 /// compatible with Garry's Mod (<c>game.AddParticles</c>) and SourceParticleEditor.
 /// </summary>
-internal static class CodParticleGenerator
+public static class CodParticleGenerator
 {
     internal const string PcfFileName = "cod_cw25_muzzle.pcf";
     internal const string MuzzleUnsuppressed = "cod_iw7_muzzle_ar";
@@ -17,7 +17,7 @@ internal static class CodParticleGenerator
 
     private static readonly int[] GuidByteOrder = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
 
-    internal static string GenerateCw25MuzzleParticles(string outputRoot, string? searchDirectory, List<string>? notes = null)
+    public static string GenerateCw25MuzzleParticles(string outputRoot, string? searchDirectory, List<string>? notes = null)
     {
         var materialsRoot = Path.Combine(outputRoot, "materials");
         var vfxMatDir = Path.Combine(materialsRoot, "effects", "cod_muzzle");

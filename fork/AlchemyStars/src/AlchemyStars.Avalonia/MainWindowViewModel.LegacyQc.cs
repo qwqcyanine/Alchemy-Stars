@@ -20,6 +20,8 @@ public sealed partial class MainWindowViewModel
     private int legacyWeaponClassFilterIndex;
     private bool legacyAutoCompileMdl = true;
     private bool legacyForceReExtract;
+    private bool legacySplitAddonsByCategory = true;
+    private string legacyAddonPackPrefix = "cw25_iw7";
     private string legacyEnvironmentStatus = "";
     private bool legacyEnvironmentInitialized;
 
@@ -44,6 +46,28 @@ public sealed partial class MainWindowViewModel
     }
     public bool LegacyAutoCompileMdl { get => legacyAutoCompileMdl; set { legacyAutoCompileMdl = value; OnPropertyChanged(); } }
     public bool LegacyForceReExtract { get => legacyForceReExtract; set { legacyForceReExtract = value; OnPropertyChanged(); } }
+    public bool LegacySplitAddonsByCategory
+    {
+        get => legacySplitAddonsByCategory;
+        set
+        {
+            if (legacySplitAddonsByCategory == value) return;
+            legacySplitAddonsByCategory = value;
+            OnPropertyChanged();
+            RefreshLegacyCatalogStatuses();
+        }
+    }
+    public string LegacyAddonPackPrefix
+    {
+        get => legacyAddonPackPrefix;
+        set
+        {
+            legacyAddonPackPrefix = value ?? "";
+            OnPropertyChanged();
+            RefreshLegacyCatalogStatuses();
+        }
+    }
+    private string EffectiveLegacyPackPrefix => string.IsNullOrWhiteSpace(legacyAddonPackPrefix) ? "cw25_iw7" : legacyAddonPackPrefix.Trim();
     public string LegacySelectedCountLabel => string.Format(System.Globalization.CultureInfo.CurrentCulture, Text.LegacySelectedCountFormat, legacyAllWeapons.Count(w => w.IsSelected), legacyAllWeapons.Count);
 
     public string LegacyQcHandsFile { get => legacyQcHandsFile; set { legacyQcHandsFile = value ?? ""; OnPropertyChanged(); } }
@@ -110,14 +134,15 @@ public sealed partial class MainWindowViewModel
         legacyEnvironmentInitialized = true;
         legacyEnv = LegacyCodTurnkeyService.DetectEnvironment();
         if (string.IsNullOrWhiteSpace(legacyAddonOutputFolder))
-            legacyAddonOutputFolder = legacyEnv.DefaultAddonOutput;
+            legacyAddonOutputFolder = legacySplitAddonsByCategory ? legacyEnv.GmodAddonsDir : legacyEnv.DefaultAddonOutput;
 
         var selectedIds = legacyAllWeapons.Where(w => w.IsSelected).Select(w => w.WeaponId).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var old in legacyAllWeapons)
             old.PropertyChanged -= LegacyWeaponEntryChanged;
         legacyAllWeapons.Clear();
 
-        var loaded = LegacyCodTurnkeyService.LoadCatalog(legacyEnv, legacyAddonOutputFolder, codCatalog);
+        var loaded = LegacyCodTurnkeyService.LoadCatalog(legacyEnv, legacyAddonOutputFolder, codCatalog,
+            splitByCategory: legacySplitAddonsByCategory, packPrefix: EffectiveLegacyPackPrefix);
         foreach (var item in loaded)
         {
             item.SetLanguage(IsChinese);
@@ -143,7 +168,8 @@ public sealed partial class MainWindowViewModel
     private void RefreshLegacyCatalogStatuses()
     {
         if (legacyEnv is null) return;
-        LegacyCodTurnkeyService.RefreshWeaponStatuses(legacyAllWeapons, legacyEnv, legacyAddonOutputFolder);
+        LegacyCodTurnkeyService.RefreshWeaponStatuses(legacyAllWeapons, legacyEnv, legacyAddonOutputFolder,
+            splitByCategory: legacySplitAddonsByCategory, packPrefix: EffectiveLegacyPackPrefix);
         OnPropertyChanged(nameof(LegacySelectedCountLabel));
     }
 
@@ -206,7 +232,9 @@ public sealed partial class MainWindowViewModel
     public void OpenLegacyAddonFolder()
     {
         EnsureLegacyInitialized();
-        var dir = LegacyAddonOutputFolder;
+        var dir = LegacySplitAddonsByCategory
+            ? LegacyCodTurnkeyService.ResolveAddonsRootAndPrefix(LegacyAddonOutputFolder, EffectiveLegacyPackPrefix, legacyEnv).AddonsRoot
+            : LegacyAddonOutputFolder;
         if (string.IsNullOrWhiteSpace(dir)) return;
         Directory.CreateDirectory(dir);
         Process.Start(new ProcessStartInfo { FileName = dir, UseShellExecute = true });
@@ -250,7 +278,9 @@ public sealed partial class MainWindowViewModel
                 LegacyQcSurfaceGgx,
                 QcMaterialSizes[LegacyQcMaterialSizeIndex],
                 AppendLog,
-                author: LegacyQcAuthor.Trim());
+                author: LegacyQcAuthor.Trim(),
+                splitByCategory: LegacySplitAddonsByCategory,
+                packPrefix: EffectiveLegacyPackPrefix);
 
             AppendLog("\n=== 全部完成！进入 GMod 重开地图或 spawn 菜单即可使用 ===");
             RefreshLegacyCatalogStatuses();
@@ -417,6 +447,8 @@ public sealed partial class MainWindowViewModel
         SubCategory = LegacyQcSubCategoryValue,
         Category = LegacyQcCategory,
         Author = LegacyQcAuthor,
+        SplitAddonsByCategory = LegacySplitAddonsByCategory,
+        AddonPackPrefix = EffectiveLegacyPackPrefix,
         ConvertMaterials = LegacyQcConvertMaterials,
         SurfaceGgx = LegacyQcSurfaceGgx,
         MaterialMaxSize = QcMaterialSizes[LegacyQcMaterialSizeIndex],
@@ -445,6 +477,10 @@ public sealed partial class MainWindowViewModel
         LegacyQcSubCategoryIndex = Array.IndexOf(MwBaseLua.SubCategories, qc.SubCategory ?? "") + 1;
         LegacyQcCategory = qc.Category ?? "";
         LegacyQcAuthor = qc.Author ?? "";
+        legacySplitAddonsByCategory = qc.SplitAddonsByCategory;
+        legacyAddonPackPrefix = string.IsNullOrWhiteSpace(qc.AddonPackPrefix) ? "cw25_iw7" : qc.AddonPackPrefix.Trim();
+        OnPropertyChanged(nameof(LegacySplitAddonsByCategory));
+        OnPropertyChanged(nameof(LegacyAddonPackPrefix));
         LegacyQcConvertMaterials = qc.ConvertMaterials;
         LegacyQcSurfaceGgx = qc.SurfaceGgx;
         LegacyQcIncludeHands = qc.IncludeHands;
@@ -517,13 +553,31 @@ public sealed partial class MainWindowViewModel
                 sb.AppendLine("\n[自动编译] 调用隔离 studiomdl.exe…");
                 var qcsToCompile = new List<string> { result.ViewModelQc, result.WorldModelQc };
                 if (result.AttachmentQcs is { Count: > 0 }) qcsToCompile.AddRange(result.AttachmentQcs);
+                var manualSlug = Path.GetFileName(result.ViewModelQc).Replace("weapon_viewmodel", "", StringComparison.OrdinalIgnoreCase);
+                var targetDir = LegacyAddonOutputFolder;
+                string? slugOnly = null;
+                if (LegacySplitAddonsByCategory)
+                {
+                    var (addonsRoot, prefix) = LegacyCodTurnkeyService.ResolveAddonsRootAndPrefix(LegacyAddonOutputFolder, EffectiveLegacyPackPrefix, env);
+                    var sub = LegacyQcSubCategoryValue.Length > 0 ? LegacyQcSubCategoryValue : "Assault Rifles";
+                    targetDir = LegacyCodTurnkeyService.GetCategoryPackDir(addonsRoot, prefix, sub);
+                    var swepLua = Directory.Exists(Path.Combine(outDir, "lua", "weapons"))
+                        ? Directory.GetDirectories(Path.Combine(outDir, "lua", "weapons"))
+                            .Select(Path.GetFileName)
+                            .FirstOrDefault(n => n is not null && n.StartsWith("cw_", StringComparison.OrdinalIgnoreCase))
+                        : null;
+                    slugOnly = swepLua is not null ? swepLua[3..] : null;
+                }
                 await LegacyCodTurnkeyService.CompileQcsAndDeployAsync(
                     env.StudioMdlExe,
                     qcsToCompile,
                     outDir,
-                    LegacyAddonOutputFolder,
-                    line => sb.AppendLine(line));
-                sb.AppendLine($"已部署到 GMod 插件：{LegacyAddonOutputFolder}");
+                    targetDir,
+                    line => sb.AppendLine(line),
+                    weaponSlugOnly: slugOnly);
+                if (LegacySplitAddonsByCategory)
+                    LegacyCodTurnkeyService.WriteAddonJson(targetDir, LegacyCodTurnkeyService.ResolvePackInfo(LegacyQcSubCategoryValue).TitleSuffix);
+                sb.AppendLine($"已部署到 GMod 插件：{targetDir}");
                 RefreshLegacyCatalogStatuses();
             }
 
@@ -560,13 +614,23 @@ public sealed partial class MainWindowViewModel
             if (LegacyAutoCompileMdl && legacyEnv is { HasStudioMdl: true } env && !string.IsNullOrWhiteSpace(LegacyAddonOutputFolder))
             {
                 var qcs = result.Qcs.Where(qc => !qc.EndsWith("_hide.qc", StringComparison.OrdinalIgnoreCase)).ToArray();
-                sb.AppendLine($"\n[自动编译] 正在编译 {qcs.Length} 个配件模型到 {LegacyAddonOutputFolder}…");
+                var packTargetDir = LegacyAddonOutputFolder;
+                if (LegacySplitAddonsByCategory)
+                {
+                    var (addonsRoot, prefix) = LegacyCodTurnkeyService.ResolveAddonsRootAndPrefix(LegacyAddonOutputFolder, EffectiveLegacyPackPrefix, env);
+                    packTargetDir = LegacyCodTurnkeyService.GetSharedPackDir(addonsRoot, prefix);
+                    CodParticleGenerator.GenerateCw25MuzzleParticles(LegacyQcAttachmentPackOutput.Trim(), LegacyQcIconFolder.Trim());
+                    CodMaterialConverter.EnsureCw25SharedEnvmaps(Path.Combine(LegacyQcAttachmentPackOutput.Trim(), "materials", "cod_attachments"), "cod_attachments/");
+                }
+                sb.AppendLine($"\n[自动编译] 正在编译 {qcs.Length} 个配件模型到 {packTargetDir}…");
                 await LegacyCodTurnkeyService.CompileQcsAndDeployAsync(
                     env.StudioMdlExe,
                     qcs,
                     LegacyQcAttachmentPackOutput.Trim(),
-                    LegacyAddonOutputFolder,
+                    packTargetDir,
                     line => sb.AppendLine(line));
+                if (LegacySplitAddonsByCategory)
+                    LegacyCodTurnkeyService.WriteAddonJson(packTargetDir, LegacyCodTurnkeyService.SharedPackInfo.TitleSuffix);
             }
 
             sb.AppendLine().Append(string.Join("\n", result.Log));
@@ -606,7 +670,9 @@ public sealed partial class UiText
     public string LegacyQcStatsFolder => L("武器数据目录（可选，如 iw7_stats；填入伤害、射速、后坐力、配件修正与描述）", "Weapon stats folder (optional, e.g. iw7_stats)");
     public string LegacyRefreshEnv => L("刷新检测", "Refresh");
     public string LegacyRefreshEnvName => L("刷新环境检测", "Refresh environment detection");
-    public string LegacyAddonFolderLabel => L("GMod 插件输出目录（直接安装进游戏 addons）", "GMod addon output folder (installed directly into game addons)");
+    public string LegacyAddonFolderLabel => L("GMod 插件输出目录（拆包模式下指向 addons 根目录）", "GMod addon output folder (addons root in split mode)");
+    public string LegacySplitByCategoryLabel => L("按枪种拆分为独立插件包（1 个 Shared Content + 7 个枪种包，含 addon.json）", "Split into separate addon packs by weapon class (1 Shared Content + 7 packs, with addon.json)");
+    public string LegacyPackPrefixLabel => L("拆包文件夹前缀（如 cw25_iw7 → cw25_iw7_shared / cw25_iw7_smgs）", "Split pack folder prefix (e.g. cw25_iw7 -> cw25_iw7_shared / cw25_iw7_smgs)");
     public string LegacyBrowseAddonTip => L("选择 GMod 插件目录", "Choose GMod addon folder");
     public string LegacyOpenAddon => L("打开目录", "Open Folder");
     public string LegacyOpenAddonName => L("打开 GMod 插件目录", "Open GMod addon folder");

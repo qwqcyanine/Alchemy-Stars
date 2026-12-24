@@ -662,6 +662,14 @@ internal static partial class Cw25Planner
 
     private static string SubCategory(Cw25Weapon weapon)
     {
+        var profile = Iw7WeaponProfiles.Resolve(weapon.CodStats?.Name, weapon.Name);
+        if (profile is { LongshotHybrid: true } or { MarksmanPerk: true }
+            && (weapon.SubCategory.Length == 0
+                || weapon.SubCategory.Equals("Shotguns", StringComparison.OrdinalIgnoreCase)
+                || weapon.SubCategory.Equals("Assault Rifles", StringComparison.OrdinalIgnoreCase)))
+        {
+            return "Sniper rifles";
+        }
         var raw = weapon.SubCategory.Length > 0 ? weapon.SubCategory : MwBaseLua.SubCategoryOf(weapon.Name);
         return raw.ToLowerInvariant() switch
         {

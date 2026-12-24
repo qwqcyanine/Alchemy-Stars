@@ -614,7 +614,14 @@ internal static class QcSmoke
         Cast.NET.CastWriter.Save(path, root);
     }
 
-    internal static int RunLegacyTurnkeySmoke(string weaponArg, string? customAddonDir = null, bool compile = true, bool forceReExtract = false, string author = "")
+    internal static int RunLegacyTurnkeySmoke(
+        string weaponArg,
+        string? customAddonDir = null,
+        bool compile = true,
+        bool forceReExtract = false,
+        string author = "",
+        bool splitByCategory = true,
+        string packPrefix = "cw25_iw7")
     {
         var env = LegacyCodTurnkeyService.DetectEnvironment();
         var targetAddon = string.IsNullOrWhiteSpace(customAddonDir)
@@ -624,7 +631,7 @@ internal static class QcSmoke
         Directory.CreateDirectory(targetAddon);
         try
         {
-            var catalog = LegacyCodTurnkeyService.LoadCatalog(env, targetAddon);
+            var catalog = LegacyCodTurnkeyService.LoadCatalog(env, targetAddon, splitByCategory: splitByCategory, packPrefix: packPrefix);
             IReadOnlyList<LegacyCodWeaponEntry> targets;
             if (weaponArg.Equals("all-cached", StringComparison.OrdinalIgnoreCase))
             {
@@ -648,7 +655,9 @@ internal static class QcSmoke
                 materialMaxSize: 1024,
                 log: line => Console.WriteLine(line),
                 deployWithoutCompile: !compile && !useTemp,
-                author: author).GetAwaiter().GetResult();
+                author: author,
+                splitByCategory: splitByCategory,
+                packPrefix: packPrefix).GetAwaiter().GetResult();
 
             if (!compile)
             {
@@ -657,13 +666,16 @@ internal static class QcSmoke
             }
             static void Req(bool cond, string msg) { if (!cond) throw new InvalidOperationException("legacy-turnkey-smoke: " + msg); }
             var gmodBaseModels = @"D:\SteamLibrary\steamapps\common\GarrysMod\garrysmod\models\weapons";
+            var (addonsRoot, prefix) = LegacyCodTurnkeyService.ResolveAddonsRootAndPrefix(targetAddon, packPrefix, env);
+            var sharedAddon = splitByCategory ? LegacyCodTurnkeyService.GetSharedPackDir(addonsRoot, prefix) : targetAddon;
             foreach (var target in targets)
             {
                 var slug = target.Slug;
-                Req(File.Exists(Path.Combine(targetAddon, "models", "weapons", $"v_{slug}.mdl")), $"missing compiled v_{slug}.mdl");
-                Req(File.Exists(Path.Combine(targetAddon, "models", "weapons", $"w_{slug}.mdl")), $"missing compiled w_{slug}.mdl");
-                var sharedLua = File.ReadAllText(Path.Combine(targetAddon, "lua", "weapons", $"cw_{slug}", "shared.lua"));
-                var soundsLua = File.ReadAllText(Path.Combine(targetAddon, "lua", "weapons", $"cw_{slug}", "sh_sounds.lua"));
+                var weaponAddon = splitByCategory ? LegacyCodTurnkeyService.GetCategoryPackDir(addonsRoot, prefix, target.SubCategory) : targetAddon;
+                Req(File.Exists(Path.Combine(weaponAddon, "models", "weapons", $"v_{slug}.mdl")), $"missing compiled v_{slug}.mdl");
+                Req(File.Exists(Path.Combine(weaponAddon, "models", "weapons", $"w_{slug}.mdl")), $"missing compiled w_{slug}.mdl");
+                var sharedLua = File.ReadAllText(Path.Combine(weaponAddon, "lua", "weapons", $"cw_{slug}", "shared.lua"));
+                var soundsLua = File.ReadAllText(Path.Combine(weaponAddon, "lua", "weapons", $"cw_{slug}", "sh_sounds.lua"));
                 Req(sharedLua.Contains("SWEP.Base = \"weapon_cw_cod_base\"", StringComparison.Ordinal), $"{slug}: shared.lua missing weapon_cw_cod_base");
                 Req(!sharedLua.Contains("function SWEP:", StringComparison.Ordinal), $"{slug}: shared.lua must not contain inline SWEP methods");
                 Req(soundsLua.Length > 0, $"{slug}: empty sh_sounds.lua");
@@ -673,17 +685,30 @@ internal static class QcSmoke
                 if (hasSourceFireWav || Directory.Exists(Path.Combine(env.ExportsIw7Dir, "nv4_sounds")) && slug == "iw7_nv4")
                 {
                     Req(soundsLua.Contains("addFireSound", StringComparison.Ordinal), $"{slug}: sh_sounds.lua missing addFireSound");
-                    Req(Directory.Exists(Path.Combine(targetAddon, "sound", "weapons", slug))
-                        && Directory.GetFiles(Path.Combine(targetAddon, "sound", "weapons", slug), "*.wav").Length > 0, $"{slug}: missing weapon .wav files");
+                    Req(Directory.Exists(Path.Combine(weaponAddon, "sound", "weapons", slug))
+                        && Directory.GetFiles(Path.Combine(weaponAddon, "sound", "weapons", slug), "*.wav").Length > 0, $"{slug}: missing weapon .wav files");
+                }
+                if (splitByCategory)
+                {
+                    Req(File.Exists(Path.Combine(weaponAddon, "addon.json")), $"{slug}: missing addon.json in {weaponAddon}");
+                    Req(!Directory.Exists(Path.Combine(weaponAddon, "models", "cod_attachments")), $"{slug}: leaked cod_attachments models into category pack");
+                    Req(!Directory.Exists(Path.Combine(weaponAddon, "materials", "cod_attachments")), $"{slug}: leaked cod_attachments materials into category pack");
+                    Req(!Directory.Exists(Path.Combine(weaponAddon, "particles")), $"{slug}: leaked particles/ into category pack");
+                    Req(!Directory.Exists(Path.Combine(weaponAddon, "materials", "effects")), $"{slug}: leaked materials/effects/ into category pack");
+                    Req(!Directory.Exists(Path.Combine(weaponAddon, "materials", "cw2")), $"{slug}: leaked materials/cw2/ into category pack");
+                    Req(File.Exists(Path.Combine(weaponAddon, "lua", "weapons", "weapon_cw_cod_base", "shared.lua")), $"{slug}: missing weapon_cw_cod_base/shared.lua");
+                    Req(File.Exists(Path.Combine(weaponAddon, "lua", "autorun", Cw25Runtime.FileName)), $"{slug}: missing {Cw25Runtime.FileName}");
                 }
                 Req(!File.Exists(Path.Combine(gmodBaseModels, $"v_{slug}.mdl")), $"{slug}: stray model leaked into garrysmod/models");
             }
-            Req(File.Exists(Path.Combine(targetAddon, "lua", "weapons", "weapon_cw_cod_base", "shared.lua")), "missing deployed weapon_cw_cod_base/shared.lua");
-            Req(File.Exists(Path.Combine(targetAddon, "lua", "autorun", Cw25Runtime.FileName)), $"missing deployed {Cw25Runtime.FileName}");
-            Req(Directory.GetFiles(Path.Combine(targetAddon, "models", "cod_attachments"), "att_cod_*.mdl").Length > 0, "missing compiled att_cod_*.mdl");
-            Req(File.Exists(Path.Combine(targetAddon, "particles", "cod_cw25_muzzle.pcf")), "missing cod_cw25_muzzle.pcf");
+            if (splitByCategory)
+                Req(File.Exists(Path.Combine(sharedAddon, "addon.json")), "missing shared addon.json");
+            Req(File.Exists(Path.Combine(sharedAddon, "lua", "weapons", "weapon_cw_cod_base", "shared.lua")), "missing deployed weapon_cw_cod_base/shared.lua");
+            Req(File.Exists(Path.Combine(sharedAddon, "lua", "autorun", Cw25Runtime.FileName)), $"missing deployed {Cw25Runtime.FileName}");
+            Req(Directory.GetFiles(Path.Combine(sharedAddon, "models", "cod_attachments"), "att_cod_*.mdl").Length > 0, "missing compiled att_cod_*.mdl");
+            Req(File.Exists(Path.Combine(sharedAddon, "particles", "cod_cw25_muzzle.pcf")), "missing cod_cw25_muzzle.pcf");
 
-            Console.WriteLine($"LEGACY TURNKEY SMOKE PASS ({targets.Count} weapons)");
+            Console.WriteLine($"LEGACY TURNKEY SMOKE PASS ({targets.Count} weapons, split={splitByCategory})");
             return 0;
         }
         finally

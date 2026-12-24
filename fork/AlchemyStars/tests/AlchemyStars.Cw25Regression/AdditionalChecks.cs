@@ -10,8 +10,8 @@ namespace AlchemyStars.Cw25Regression;
 internal static class AdditionalChecks
 {
     // Bump both whenever Qc/Cw25/Lua/cw_cod_runtime.lua is modified!
-    private const int ExpectedRuntimeVersion = 6;
-    private const string ExpectedRuntimeSha256 = "6f636a481fab3a58ba10215b1168202fb7f0ad457a4ada4a0620781f33751651";
+    private const int ExpectedRuntimeVersion = 9;
+    private const string ExpectedRuntimeSha256 = "ed5839cdd10ed01c03ad57c5ca01f525961bcd604971b6273bd509ddd04267cb";
 
     public static void RunAll(
         Action<string, Action> run,
@@ -55,7 +55,7 @@ internal static class AdditionalChecks
                 "weapon_cw_cod_base shell must inherit from cw_base");
         });
 
-        run("runtime gmod 2-level TableInherit: zero infinite recursion across all 17 overridden methods", () =>
+        run("runtime gmod 2-level TableInherit: zero infinite recursion across all 19 overridden methods", () =>
         {
             var script = new Script(CoreModules.Basic | CoreModules.Table | CoreModules.TableIterators | CoreModules.String | CoreModules.Math);
             script.DoString("""
@@ -63,10 +63,12 @@ internal static class AdditionalChecks
                 CLIENT = true
                 SERVER = true
                 CW_IDLE = 0
-                CW_AIMING = 1
-                CW_CUSTOMIZE = 2
-                CW_HOLSTER_START = 3
-                CW_HOLSTER_END = 4
+                CW_RUNNING = 1
+                CW_AIMING = 2
+                CW_ACTION = 3
+                CW_CUSTOMIZE = 4
+                CW_HOLSTER_START = 5
+                CW_HOLSTER_END = 6
                 IN_ATTACK = 1
                 IN_USE = 32
                 IN_ATTACK2 = 2048
@@ -168,9 +170,9 @@ internal static class AdditionalChecks
 
                 CALLS = {}
                 local methods = {
-                    "CalculateEffectiveRange", "CreateMuzzle", "Deploy", "PrimaryAttack", "SecondaryAttack",
+                    "CalculateEffectiveRange", "CreateMuzzle", "Deploy", "PrimaryAttack", "postPrimaryAttack", "SecondaryAttack",
                     "Reload", "beginReload", "finishReload", "FireBullet", "enableM203", "disableM203",
-                    "fireM203", "reloadM203", "isReloadingM203", "IndividualThink", "DrawHUD", "getMuzzlePosition"
+                    "fireM203", "reloadM203", "isReloadingM203", "IndividualThink", "DrawHUD", "getMuzzlePosition", "canUseHighReady"
                 }
                 local cwBase = {
                     Initialize = function() end
@@ -179,7 +181,7 @@ internal static class AdditionalChecks
                     CALLS[m] = 0
                     cwBase[m] = function(self)
                         CALLS[m] = CALLS[m] + 1
-                        if m == "Deploy" then return true end
+                        if m == "Deploy" or m == "canUseHighReady" then return true end
                         if m == "isReloadingM203" then return false end
                     end
                 end
@@ -218,6 +220,7 @@ internal static class AdditionalChecks
                 wep:CreateMuzzle()
                 wep:Deploy()
                 wep:PrimaryAttack()
+                wep:postPrimaryAttack()
                 wep:SecondaryAttack()
                 wep:Reload()
                 wep:beginReload()
@@ -231,14 +234,15 @@ internal static class AdditionalChecks
                 wep:IndividualThink()
                 wep:DrawHUD()
                 wep:getMuzzlePosition()
+                wep:canUseHighReady()
                 """);
 
             var calls = script.Globals.Get("CALLS").Table;
             string[] allMethods =
             [
-                "CalculateEffectiveRange", "CreateMuzzle", "Deploy", "PrimaryAttack", "SecondaryAttack",
+                "CalculateEffectiveRange", "CreateMuzzle", "Deploy", "PrimaryAttack", "postPrimaryAttack", "SecondaryAttack",
                 "Reload", "beginReload", "finishReload", "FireBullet", "enableM203", "disableM203",
-                "fireM203", "reloadM203", "isReloadingM203", "IndividualThink", "DrawHUD", "getMuzzlePosition"
+                "fireM203", "reloadM203", "isReloadingM203", "IndividualThink", "DrawHUD", "getMuzzlePosition", "canUseHighReady"
             ];
             foreach (var m in allMethods)
             {
@@ -474,12 +478,12 @@ internal static class AdditionalChecks
                 CLIENT = true
                 SERVER = true
                 CW_IDLE = 0
-                CW_AIMING = 1
-                CW_CUSTOMIZE = 2
-                CW_SPRINT = 5
-                CW_HOLSTER_START = 3
-                CW_HOLSTER_END = 4
-                CW_ACTION = 6
+                CW_RUNNING = 1
+                CW_AIMING = 2
+                CW_ACTION = 3
+                CW_CUSTOMIZE = 4
+                CW_HOLSTER_START = 5
+                CW_HOLSTER_END = 6
                 IN_ATTACK = 1
                 IN_USE = 32
                 IN_ATTACK2 = 2048
@@ -521,7 +525,7 @@ internal static class AdditionalChecks
                 end
                 baseclass = { Get = function() return { Deploy = function() return true end, FireBullet = function() end, IndividualThink = function() end } end }
                 weapons = { GetStored = function() return nil end }
-                CustomizableWeaponry = { registeredAttachmentsSKey = { att_cod_elo = { isSight = true } } }
+                CustomizableWeaponry = { registeredAttachmentsSKey = { att_cod_elo = { isSight = true } }, ammoTypes = {} }
                 """);
             script.DoString(Cw25Runtime.Source, null, Cw25Runtime.FileName);
             var testBody = """
@@ -532,9 +536,10 @@ internal static class AdditionalChecks
                     return {
                         _bg = {},
                         _ang = nil,
+                        _invCacheCount = 0,
                         SetModel = function() end,
                         GetModel = function() return "models/test.mdl" end,
-                        InvalidateBoneCache = function() end,
+                        InvalidateBoneCache = function(self) self._invCacheCount = self._invCacheCount + 1 end,
                         SetupBones = function() end,
                         LookupBone = function(_, name) return name == "j_barrel" and 7 or nil end,
                         LookupAttachment = function(_, name)
@@ -582,7 +587,7 @@ internal static class AdditionalChecks
                 semi.MuzzleAttachmentName = "muzzle"
                 semi.MuzzleAttachment = 1
                 semi.CW_VM = makeVm()
-                semi.CodRuntimeVersion = 5
+                semi.CodRuntimeVersion = 8
                 semi.GetClass = function() return "cw_iw7_test" end
                 semi.GetOwner = function() return owner end
                 semi.Clip1 = function(self) return self._clip end
@@ -603,6 +608,10 @@ internal static class AdditionalChecks
                 assert(semi.Primary.Automatic == false, "semi-auto pistol akimbo must keep Primary.Automatic == false")
 
                 -- Trigger latch on RMB: holding IN_ATTACK2 fires only once until released
+                semi.dt = { State = CW_RUNNING }
+                semi:codAkimboShoot("r")
+                assert(semi:Clip1() == 4, "CW_RUNNING must block codAkimboShoot")
+                semi.dt = { State = CW_IDLE }
                 keysHeld[IN_ATTACK2] = true
                 semi:codAkimboShoot("r")
                 assert(semi:Clip1() == 3, "first RMB shot should consume 1 round")
@@ -661,6 +670,53 @@ internal static class AdditionalChecks
                 osa:IndividualThink()
                 assert(osa.CW_VM:GetBodygroup(1) == 2, "OSA sightBgOff=2 must set bodygroup 1 to 2")
                 assert(osa.CW_VM._ang and osa.CW_VM._ang.id == 7 and osa.CW_VM._ang.ang.r > 10, "rotaryBarrel must spin j_barrel roll angle")
+                assert(CustomizableWeaponry.ammoTypes["CodEnergyCell"] and CustomizableWeaponry.ammoTypes["CodEnergyCell"].bulletDiameter == 5.56,
+                    "CodEnergyCell ballistics must be registered in CustomizableWeaponry.ammoTypes")
+                local meleeTest = table.Copy(semi)
+                meleeTest.CodAkimbo = true
+                meleeTest.CodFeatures = { akimbo = { vm = "models/ak.mdl", mode = "melee" }, baseAnims = { idle = "idle" } }
+                meleeTest.dt = { State = CW_RUNNING }
+                local meleePlayed = false
+                meleeTest.playAnim = function() meleePlayed = true end
+                meleeTest:codAkimboMelee("r")
+                assert(not meleePlayed, "CW_RUNNING must block codAkimboMelee")
+
+                -- 5) Auger SP client spin via postPrimaryAttack(), spin-up fire rate ramp & recovery, and VMH canUseHighReady()
+                local auger = table.Copy(semi)
+                auger.CodAkimbo = false
+                auger.CW_VM = makeVm()
+                auger._clip = 64
+                auger.FireDelay = 0.145
+                auger.FireDelay_Orig = 0.145
+                auger.FireDelayMult = 1
+                auger.CodFeatures = {
+                    rotaryBarrel = { bone = "j_barrel", minSpeed = 360, maxSpeed = 1440, decay = 0.75, rampPerShot = 0.125, minDelayMult = 0.62, holdTime = 0.22 },
+                    baseAnims = { idle = "idle" }
+                }
+                auger:postPrimaryAttack()
+                auger:IndividualThink()
+                assert(auger.CW_VM._ang and auger.CW_VM._ang.id == 7 and auger.CW_VM._ang.ang.r > 10,
+                    "postPrimaryAttack must spin Auger j_barrel on CLIENT even without FireBullet running (SP)")
+                assert(auger.CW_VM._invCacheCount >= 1, "Auger rotary barrel spin must call InvalidateBoneCache()")
+
+                local prevDelay = auger.FireDelay
+                for shot = 1, 8 do
+                    NOW = NOW + 0.1
+                    auger:FireBullet(34, 0.01, 0, 1)
+                end
+                assert(auger.FireDelay < prevDelay and math.abs(auger.FireDelay - 0.145 * 0.62) < 0.002,
+                    "Auger FireDelay must ramp from 0.145 down toward 0.145*0.62 across 8 shots, got " .. tostring(auger.FireDelay))
+                NOW = NOW + 0.3
+                for tick = 1, 30 do
+                    auger:IndividualThink()
+                end
+                assert(math.abs(auger.FireDelay - 0.145) < 0.002,
+                    "Auger FireDelay must recover back to 0.145 after holdTime + decay, got " .. tostring(auger.FireDelay))
+
+                auger.ActiveAttachments = { att_cod_vmh = true }
+                assert(auger:canUseHighReady() == false, "canUseHighReady must return false when att_cod_vmh is active")
+                auger.ActiveAttachments = {}
+                assert(auger:canUseHighReady() == true, "canUseHighReady must return true without VMH")
                 """;
             try
             {
@@ -707,11 +763,33 @@ internal static class AdditionalChecks
             try
             {
                 Cw25Lua.Write(tmpOut, MakeWep("iw7_arclassic", "Assault rifles", author: "MyMod", sightBg: 1));
-                var shared = File.ReadAllText(Path.Combine(tmpOut, "lua", "weapons", "cw_iw7_arclassic", "shared.lua"));
+                var osaShared = Path.Combine(tmpOut, "lua", "weapons", "cw_iw7_arclassic", "shared.lua");
+                var shared = File.ReadAllText(osaShared);
                 check(shared.Contains("SWEP.Author = \"MyMod\"", StringComparison.Ordinal), "shared.lua must emit custom SWEP.Author");
                 check(shared.Contains("SWEP.ShellPosOffset = {x = 0, y = 0, z = 0}", StringComparison.Ordinal), "shared.lua must emit zero ShellPosOffset");
                 check(shared.Contains("SWEP.SightBGs = {main = 1, regular = 0, none = 2}", StringComparison.Ordinal), "OSA shared.lua must emit none = 2");
                 check(shared.Contains("sightBgOff = 2", StringComparison.Ordinal), "OSA shared.lua must emit sightBgOff = 2");
+                check(!shared.Contains("MuzzleVelocityConverted", StringComparison.Ordinal), "shared.lua must not emit MuzzleVelocityConverted");
+                check(!shared.Contains("IronsightFOVOffset", StringComparison.Ordinal), "shared.lua must not emit IronsightFOVOffset");
+                check(!shared.Contains("_G._codCw25PcfBase", StringComparison.Ordinal), "shared.lua must not touch _G._codCw25PcfBase");
+                check(!shared.Contains("SWEP.AttachmentPosDependency = {}", StringComparison.Ordinal), "shared.lua must omit empty AttachmentPosDependency");
+                check(shared.Split("SWEP.UseHands").Length == 2, "shared.lua must declare SWEP.UseHands exactly once");
+                check(!shared.Contains("[\"reload\"] = {", StringComparison.Ordinal), "SWEP.Sounds must use bare identifier keys");
+
+                var arAtts = File.ReadAllText(Path.Combine(tmpOut, "lua", "cw", "shared", "attachments", "cw_iw7_arclassic_atts.lua"));
+                check(!arAtts.Contains("statModifiers = {}", StringComparison.Ordinal), "emitted atts must omit empty statModifiers = {}");
+                if (arAtts.Contains("perk_cpu", StringComparison.Ordinal))
+                    check(arAtts.Contains("self:resetAimBreathingState()", StringComparison.Ordinal), "perk_cpu must call self:resetAimBreathingState()");
+
+                var nv4Stats = stats.Find("iw7_m4_mp");
+                var nv4Out = Path.Combine(tmpOut, "nv4");
+                Cw25Lua.Write(nv4Out, new Cw25Weapon("iw7_m4", "models/v.mdl", "models/w.mdl", true, [], seqs, CodStats: nv4Stats));
+                var nv4Shared = File.ReadAllText(Path.Combine(nv4Out, "lua", "weapons", "cw_iw7_m4", "shared.lua"));
+                check(nv4Shared.Contains("SWEP.MuzzleVelocity = ", StringComparison.Ordinal) && nv4Shared.Contains("-- in meter/s", StringComparison.Ordinal),
+                    "NV4 shared.lua must emit SWEP.MuzzleVelocity with -- in meter/s");
+                if (nv4Stats?.AdsZoomFov is > 0)
+                    check(nv4Shared.Contains("SWEP.ZoomAmount = ", StringComparison.Ordinal), "NV4 shared.lua must emit SWEP.ZoomAmount when AdsZoomFov is set");
+                check(nv4Shared.Contains($"SWEP.CodRuntimeVersion = {Cw25Runtime.Version}", StringComparison.Ordinal), "shared.lua must emit current CodRuntimeVersion");
             }
             finally
             {
@@ -733,6 +811,49 @@ internal static class AdditionalChecks
             check(!Iw7WeaponProfiles.Find("m4")!.IronReticle, "NV4 (m4) must keep IronReticle = false");
             check(!Iw7WeaponProfiles.Find("mp28")!.IronReticle, "Trencher (mp28) must keep IronReticle = false");
             check(!Iw7WeaponProfiles.Find("mod2187")!.IronReticle, "M.2187 (mod2187) must keep IronReticle = false");
+        });
+
+        run("runtime v9: missing shared content guard, unversioned cleanup & sniper reclassification", () =>
+        {
+            check(Cw25Runtime.Version == 9, $"Expected Cw25Runtime.Version == 9, got {Cw25Runtime.Version}");
+            check(Cw25Runtime.Source.Contains("sanitizeWeaponSharedDependencies", StringComparison.Ordinal),
+                "cw_cod_runtime.lua must contain sanitizeWeaponSharedDependencies");
+            check(Cw25Runtime.Source.Contains("MissingSharedParticles", StringComparison.Ordinal),
+                "cw_cod_runtime.lua must guard missing shared PCF particles");
+            check(Cw25Runtime.Source.Contains("reg and reg[feats.defaultOptic]", StringComparison.Ordinal),
+                "cw_cod_runtime.lua must guard defaultOptic against unregistered shared attachment");
+
+            var cleanTmp = Path.Combine(Path.GetTempPath(), "AlchemyStarsClean_" + Guid.NewGuid().ToString("N")[..8]);
+            try
+            {
+                var autorun = Path.Combine(cleanTmp, "autorun");
+                Directory.CreateDirectory(autorun);
+                File.WriteAllText(Path.Combine(autorun, "cw_cod_runtime.lua"), "-- stale unversioned");
+                File.WriteAllText(Path.Combine(autorun, "cw_cod_runtime_v008.lua"), "-- stale v8");
+                File.WriteAllText(Path.Combine(autorun, "cw_cod_iw7_common.lua"), "-- legacy");
+                Cw25Runtime.WriteTo(cleanTmp);
+                check(!File.Exists(Path.Combine(autorun, "cw_cod_runtime.lua")), "CleanOlderFiles must remove unversioned cw_cod_runtime.lua");
+                check(!File.Exists(Path.Combine(autorun, "cw_cod_runtime_v008.lua")), "CleanOlderFiles must remove older v008");
+                check(!File.Exists(Path.Combine(autorun, "cw_cod_iw7_common.lua")), "CleanOlderFiles must remove legacy common");
+                check(File.Exists(Path.Combine(autorun, Cw25Runtime.FileName)), $"WriteTo must create {Cw25Runtime.FileName}");
+            }
+            finally
+            {
+                try { Directory.Delete(cleanTmp, recursive: true); } catch { }
+            }
+
+            var seqs = new Dictionary<string, (int Frames, int? MagFrame, string Body)>(StringComparer.Ordinal) { ["idle"] = (30, null, "") };
+            var proteusPlan = Cw25Planner.Plan(new Cw25Weapon("iw7_longshot", "models/v.mdl", "models/w.mdl", true, [], seqs,
+                CodStats: stats.Find("iw7_longshot_mp"), SubCategory: "Shotguns"), null);
+            check(proteusPlan.SubCategory == "Sniper rifles", $"Proteus must classify as 'Sniper rifles', got '{proteusPlan.SubCategory}'");
+
+            var m1cPlan = Cw25Planner.Plan(new Cw25Weapon("iw7_m1c", "models/v.mdl", "models/w.mdl", true, [], seqs,
+                CodStats: stats.Find("iw7_m1c_mp"), SubCategory: "Assault Rifles"), null);
+            check(m1cPlan.SubCategory == "Sniper rifles", $"Classic M1 must classify as 'Sniper rifles', got '{m1cPlan.SubCategory}'");
+
+            var rvnPlan = Cw25Planner.Plan(new Cw25Weapon("iw7_rvn", "models/v.mdl", "models/w.mdl", true, [], seqs,
+                CodStats: stats.Find("iw7_rvn_mp"), SubCategory: "Assault Rifles"), null);
+            check(rvnPlan.SubCategory == "Assault rifles", $"R-VN must stay in 'Assault rifles', got '{rvnPlan.SubCategory}'");
         });
     }
 }

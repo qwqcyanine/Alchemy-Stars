@@ -64,16 +64,104 @@ internal static class Program
         var qcIndex = Array.IndexOf(args, "--qc-smoke");
         if (qcIndex >= 0) return QcSmoke.Run(args.Skip(qcIndex + 1).ToArray());
         if (GetOption(args, "--cw25-smoke") is { } cw25Output) return QcSmoke.RunCw25Synthetic(cw25Output);
-        if (GetOption(args, "--legacy-turnkey-smoke") is { } legacySmokeWeapon) return QcSmoke.RunLegacyTurnkeySmoke(legacySmokeWeapon);
-        // --legacy-build <iw7_x_mp,...|all-cached> [--no-compile] [--author <name>]: regenerate into the default CW 2.5 test addon.
+        if (GetOption(args, "--legacy-turnkey-smoke") is { } legacySmokeWeapon)
+            return QcSmoke.RunLegacyTurnkeySmoke(
+                legacySmokeWeapon,
+                splitByCategory: !args.Contains("--single-addon", StringComparer.OrdinalIgnoreCase),
+                packPrefix: GetOption(args, "--pack-prefix") ?? "cw25_iw7");
+        // --legacy-build <iw7_x_mp,...|all-cached> [--no-compile] [--author <name>] [--single-addon] [--pack-prefix <prefix>]: regenerate into CW 2.5 split or single addon(s).
         if (GetOption(args, "--legacy-build") is { } legacyBuildWeapons)
-            return QcSmoke.RunLegacyTurnkeySmoke(legacyBuildWeapons, LegacyCodTurnkeyService.DetectEnvironment().DefaultAddonOutput,
+        {
+            var env = LegacyCodTurnkeyService.DetectEnvironment();
+            var split = !args.Contains("--single-addon", StringComparer.OrdinalIgnoreCase);
+            return QcSmoke.RunLegacyTurnkeySmoke(legacyBuildWeapons, split ? env.GmodAddonsDir : env.DefaultAddonOutput,
                 compile: !args.Contains("--no-compile", StringComparer.OrdinalIgnoreCase),
                 forceReExtract: args.Contains("--force-extract", StringComparer.OrdinalIgnoreCase),
-                author: GetOption(args, "--author") ?? "");
+                author: GetOption(args, "--author") ?? "",
+                splitByCategory: split,
+                packPrefix: GetOption(args, "--pack-prefix") ?? "cw25_iw7");
+        }
+        // --legacy-build-taunts [1p|3p|both] [--force-extract] [--no-compile] [--author <name>] [--addons-root <dir>]
+        if (GetOption(args, "--legacy-build-taunts") is { } tauntMode)
+        {
+            try
+            {
+                return LegacyCodTauntService.BuildIw7TauntPacks(
+                    mode: tauntMode.ToLowerInvariant(),
+                    compile: !args.Contains("--no-compile", StringComparer.OrdinalIgnoreCase),
+                    forceExtract: args.Contains("--force-extract", StringComparer.OrdinalIgnoreCase),
+                    author: GetOption(args, "--author") ?? "",
+                    addonsRootOverride: GetOption(args, "--addons-root"),
+                    log: Console.WriteLine);
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(error);
+                return 1;
+            }
+        }
+        // --legacy-build-shield <iw7_bullcharge> [--force-extract] [--no-compile] [--addons-root <dir>]
+        if (GetOption(args, "--legacy-build-shield") is { } shieldId)
+        {
+            try
+            {
+                return LegacyCodShieldService.BuildShieldAddon(
+                    shieldId: shieldId.ToLowerInvariant(),
+                    compile: !args.Contains("--no-compile", StringComparer.OrdinalIgnoreCase),
+                    forceExtract: args.Contains("--force-extract", StringComparer.OrdinalIgnoreCase),
+                    addonsRootOverride: GetOption(args, "--addons-root"),
+                    log: Console.WriteLine);
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(error);
+                return 1;
+            }
+        }
+        // --legacy-build-rc8 [--force-extract] [--no-compile] [--addons-root <dir>]
+        if (args.Contains("--legacy-build-rc8", StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                return LegacyCodRc8Service.BuildRc8Addon(
+                    compile: !args.Contains("--no-compile", StringComparer.OrdinalIgnoreCase),
+                    forceExtract: args.Contains("--force-extract", StringComparer.OrdinalIgnoreCase),
+                    addonsRootOverride: GetOption(args, "--addons-root"),
+                    log: Console.WriteLine);
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(error);
+                return 1;
+            }
+        }
         if (args.Contains("--legacy-rebuild-cached", StringComparer.OrdinalIgnoreCase))
-            return QcSmoke.RunLegacyTurnkeySmoke("all-cached", LegacyCodTurnkeyService.DetectEnvironment().DefaultAddonOutput,
-                author: GetOption(args, "--author") ?? "");
+        {
+            var env = LegacyCodTurnkeyService.DetectEnvironment();
+            var split = !args.Contains("--single-addon", StringComparer.OrdinalIgnoreCase);
+            return QcSmoke.RunLegacyTurnkeySmoke("all-cached", split ? env.GmodAddonsDir : env.DefaultAddonOutput,
+                author: GetOption(args, "--author") ?? "",
+                splitByCategory: split,
+                packPrefix: GetOption(args, "--pack-prefix") ?? "cw25_iw7");
+        }
+        // --legacy-split-addon <sourceDir> [--addons-root <dir>] [--pack-prefix <prefix>] [--delete-source]
+        if (GetOption(args, "--legacy-split-addon") is { } splitSource)
+        {
+            try
+            {
+                var env = LegacyCodTurnkeyService.DetectEnvironment();
+                var targetRoot = GetOption(args, "--addons-root") ?? env.GmodAddonsDir;
+                var prefix = GetOption(args, "--pack-prefix") ?? "cw25_iw7";
+                var deleteSource = args.Contains("--delete-source", StringComparer.OrdinalIgnoreCase);
+                LegacyCodTurnkeyService.SplitMonolithicAddon(splitSource, targetRoot, prefix, Console.WriteLine, deleteSource);
+                return 0;
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(error);
+                return 1;
+            }
+        }
         var attachmentPackIndex = Array.IndexOf(args, "--att-pack-smoke");
         if (attachmentPackIndex >= 0) return AttachmentPackSmoke.Run(args.Skip(attachmentPackIndex + 1).ToArray());
         if (GetOption(args, "--axis-smoke") is { } axisDirectory)
