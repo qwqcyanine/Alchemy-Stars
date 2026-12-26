@@ -495,6 +495,9 @@ public static partial class QcProjectGenerator
                 : "ads_out_" + clip["ads_down_".Length..];
         }
 
+        if (clip is "gl_togrenade" or "gl_fromgrenade")
+            return clip;
+
         return SequenceName(clip);
     }
 

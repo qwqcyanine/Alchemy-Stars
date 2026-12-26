@@ -187,6 +187,22 @@ public sealed partial class MainWindowViewModel
         AddQcAttachments(siblings);
         if (QcAttachments.Count > before)
             FooterStatus = string.Format(System.Globalization.CultureInfo.CurrentCulture, Text.QcAttachmentsFound, QcAttachments.Count - before);
+        var fileDir = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (fileDir is not null)
+        {
+            var modelsDir = Path.GetDirectoryName(fileDir);
+            var rootDir = modelsDir is not null && string.Equals(Path.GetFileName(modelsDir), "models", StringComparison.OrdinalIgnoreCase)
+                ? Path.GetDirectoryName(modelsDir) ?? fileDir
+                : fileDir;
+            if (string.IsNullOrWhiteSpace(QcLocomotionFolder) && AlchemyStars.Engine.QcAttachments.FindNearbyLocomotionDir(rootDir) is { Length: > 0 } locoDir)
+                QcLocomotionFolder = locoDir;
+            if (string.IsNullOrWhiteSpace(QcSoundsFolder) && AlchemyStars.Engine.QcAttachments.FindNearbySoundsDir(rootDir) is { Length: > 0 } soundsDir)
+                QcSoundsFolder = soundsDir;
+            if (string.IsNullOrWhiteSpace(QcStatsFolder) && AlchemyStars.Engine.QcAttachments.FindNearbyStatsDir(rootDir) is { Length: > 0 } statsDir)
+                QcStatsFolder = statsDir;
+            if (string.IsNullOrWhiteSpace(QcIconFolder) && AlchemyStars.Engine.QcAttachments.FindNearbyIconsDir(rootDir) is { Length: > 0 } iconDir)
+                QcIconFolder = iconDir;
+        }
     }
 
     private void AddQcAttachments(IEnumerable<string> files)
@@ -304,6 +320,28 @@ public sealed partial class MainWindowViewModel
         finally { IsBusy = false; BusyMessage = ""; }
     }
 
+    public async Task DumpQcAnimNotesAsync()
+    {
+        if (IsBusy) return;
+        try
+        {
+            var dir = QcAnimationsFolder.Trim();
+            if (!Directory.Exists(dir))
+                throw new DirectoryNotFoundException(Text.QcDumpAnimNotesMissing);
+            IsBusy = true; BusyMessage = Text.QcDumpingAnimNotes;
+            var summary = await Task.Run(() => CastAnimNoteDumper.DumpDirectory(dir));
+            var samples = summary.Reports.Where(r => r.Entries.Count > 0)
+                .OrderByDescending(r => r.Entries.Count).Take(12)
+                .Select(r => $"  {Path.GetFileName(r.SourceFile)} ({r.Entries.Count})");
+            QcLog = $"{Text.QcDumpAnimNotesDone}: {summary.OutputFiles.Count} clip(s) -> {dir}\n"
+                + $"Total notifications: {summary.TotalNotifications} (sound={summary.SoundNotifications}, ik={summary.IkNotifications}, checkpoint={summary.CheckpointNotifications})\n\n"
+                + (samples.Any() ? string.Join("\n", samples) : "(no notification tracks found)");
+            FooterStatus = Text.QcDumpAnimNotesDone;
+        }
+        catch (Exception ex) { FooterStatus = Text.ExportFailed; ShowDialog(Text.QcDumpAnimNotes, ex.Message, true); }
+        finally { IsBusy = false; BusyMessage = ""; }
+    }
+
     /// <summary>
     /// Converts every extracted CoD attachment CAST under the source folder into a drop-in MW Base pack: QC projects, SMDs,
     /// materials and one ATTACHMENT lua per part. Weapons generated next to the pack list its parts in their customization.lua.
@@ -362,6 +400,10 @@ public sealed partial class UiText
     public string QcAddAttachments => L("添加附件", "Add attachments");
     public string QcRemoveAttachment => L("移除选中附件", "Remove selected attachment");
     public string QcAnimationsFolder => L("武器动画目录", "Weapon animations folder");
+    public string QcDumpAnimNotes => L("导出音轨", "Dump Notes");
+    public string QcDumpingAnimNotes => L("正在导出 .cast 动画音轨与 Notetracks…", "Dumping .cast animation notetracks…");
+    public string QcDumpAnimNotesDone => L("动画音轨已导出（*_notes.txt）", "Animation notes dumped (*_notes.txt)");
+    public string QcDumpAnimNotesMissing => L("请选择有效的武器动画目录。", "Choose a valid weapon animations folder.");
     public string QcLocomotionFolder => L("共享 locomotion 目录（可选）", "Shared locomotion folder (optional)");
     public string QcAmmoFile => L("子弹 CAST（可选；弹匣模型默认没有子弹，生成前用 ModelMerger 填入空的 j_ammo 槽位；添加弹匣附件时按口径自动选择 ammo_unspent_*）", "Round CAST (optional; magazine models ship without rounds, ModelMerger fills the empty j_ammo slots before generating; ammo_unspent_* is picked by calibre when a magazine is added)");
     public string QcAmmo => L("弹匣填弹", "Magazine rounds");

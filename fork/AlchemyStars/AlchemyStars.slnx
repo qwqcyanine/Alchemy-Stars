@@ -5,4 +5,5 @@
   <Project Path="src/AlchemyStars.Avalonia/AlchemyStars.Avalonia.csproj" />
   <Project Path="tests/AlchemyStars.Acceptance/AlchemyStars.Acceptance.csproj" />
   <Project Path="tests/AlchemyStars.Cw25Regression/AlchemyStars.Cw25Regression.csproj" />
+  <Project Path="tests/AlchemyStars.MwBaseRegression/AlchemyStars.MwBaseRegression.csproj" />
 </Solution>

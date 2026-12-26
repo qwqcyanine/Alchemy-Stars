@@ -27,13 +27,23 @@ public static partial class CodFireSound
     {
         var log = new List<string>();
         // The alias tables (sndbanks/csv) list exact files; scanning the whole sounds tree would be slow and ambiguous.
-        var files = BankFiles(soundDirectory, codToken);
+        var entries = BankFiles(soundDirectory, codToken);
+        var files = entries.Select(e => e.File).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var shots = Layer(files, "fire_plr_shot");
         var mech = Layer(files, "fire_plr_mech");
         var mechAds = Layer(files, "fire_plr_mech_ads");
         var transient = Layer(files, "fire_plr_transient");
         var suppressed = Layer(files, "sup_plr_shot");
         var tails = tail ? Layer(files, "fire_plr_atmo_ext") : [];
+        if (shots.Length == 0)
+        {
+            shots = Mw6Layer(entries, "fire_plr_shot", codToken);
+            mech = mech.Length > 0 ? mech : Mw6Layer(entries, "fire_plr_mech", codToken);
+            mechAds = mechAds.Length > 0 ? mechAds : Mw6Layer(entries, "fire_plr_mech_ads", codToken);
+            transient = transient.Length > 0 ? transient : Mw6Layer(entries, "fire_plr_transient", codToken);
+            suppressed = suppressed.Length > 0 ? suppressed : Mw6Layer(entries, "sup_plr_shot", codToken);
+            tails = tail && tails.Length == 0 ? Mw6Layer(entries, "fire_plr_atmo_ext", codToken) : tails;
+        }
         if (shots.Length == 0 && Directory.Exists(soundDirectory))
             (shots, mech, transient, suppressed) = DirectIw7Layers(soundDirectory, codToken, weaponName);
         if (shots.Length == 0) return new(null, null, null, null, null, [$"no wpn_{codToken}_fire_plr_shot in the sndbanks/csv alias tables: fire sound stays Weapon_SMG1.Single"]);
@@ -93,24 +103,82 @@ public static partial class CodFireSound
         return null;
     }
 
-    /// <summary>Existing wav files the token's alias tables reference (weapon_jup_sm_pmike_plr.all.csv, ..._plr_sup.all.csv).</summary>
-    private static string[] BankFiles(string soundDirectory, string token)
+    /// <summary>Existing wav files + CSV alias names the token's alias tables reference (weapon_jup_sm_pmike_plr.all.csv, ..._plr_sup.all.csv).</summary>
+    private static (string Alias, string File)[] BankFiles(string soundDirectory, string token)
     {
         var stem = $"wpn_{token}_";
         // Same CSV roots as CodSoundResolver: the sounds folder itself, its sndbanks child, or its sndbanks sibling.
         return CodFolders.WithNeighbours(soundDirectory, "sndbanks")
             .SelectMany(banks => Directory.EnumerateFiles(banks, $"*{token}*.csv", SearchOption.AllDirectories)).Distinct(StringComparer.OrdinalIgnoreCase)
             .SelectMany(File.ReadLines)
-            .Select(line => line.Split(',') is { Length: >= 3 } cells ? cells[2] : "")
-            .Where(file => Path.GetFileName(file.Replace('\\', '/')).StartsWith(stem, StringComparison.OrdinalIgnoreCase))
-            .Select(file => Path.Combine(soundDirectory, file.Replace('\\', Path.DirectorySeparatorChar)) + ".wav")
-            .Where(File.Exists).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            .Select(line => line.Split(','))
+            .Where(cells => cells.Length >= 3 && cells[2].Length > 0)
+            .Select(cells => (Alias: cells[0].Trim(), Rel: cells[2].Trim()))
+            .Where(item => Path.GetFileName(item.Rel.Replace('\\', '/')).StartsWith(stem, StringComparison.OrdinalIgnoreCase)
+                || item.Alias.StartsWith(stem, StringComparison.OrdinalIgnoreCase))
+            .Select(item => (item.Alias, File: Path.Combine(soundDirectory, item.Rel.Replace('\\', Path.DirectorySeparatorChar)) + ".wav"))
+            .Where(item => File.Exists(item.File))
+            .DistinctBy(item => (item.Alias.ToLowerInvariant(), item.File.ToLowerInvariant()))
+            .ToArray();
     }
 
     /// <summary>Files of one layer, sorted by variant number: wpn_sm_pmike_fire_plr_mech_03 ∈ "fire_plr_mech", not ∈ "fire_plr_mech_ads".</summary>
     private static string[] Layer(IEnumerable<string> files, string layer) =>
         files.Where(file => LayerName().Match(Path.GetFileName(file)) is { Success: true } match && match.Groups[1].Value == layer)
             .Order(StringComparer.OrdinalIgnoreCase).ToArray();
+
+    /// <summary>MW6 fallback for filenames that omit "fire_" (e.g. wpn_pi_rsierra12_plr_shot_01.lnn.85.48000.all.wav) and CSV alias fallback.</summary>
+    private static string[] Mw6Layer(IReadOnlyList<(string Alias, string File)> entries, string layer, string token)
+    {
+        static bool IsAdsPath(string path) =>
+            path.Replace('\\', '/').Contains("/ads/", StringComparison.OrdinalIgnoreCase);
+
+        var matched = new List<string>();
+        foreach (var (_, file) in entries)
+        {
+            var fn = Path.GetFileName(file);
+            var m = Mw6LayerName().Match(fn);
+            if (!m.Success) continue;
+            var raw = m.Groups[1].Value.ToLowerInvariant();
+            var isAds = IsAdsPath(file);
+            var mapped = raw switch
+            {
+                "shot" => isAds ? "" : "fire_plr_shot",
+                "mech" => isAds ? "fire_plr_mech_ads" : "fire_plr_mech",
+                "mech_ads" => "fire_plr_mech_ads",
+                "transient" => "fire_plr_transient",
+                "atmo_ext" => "fire_plr_atmo_ext",
+                _ => "",
+            };
+            if (mapped == layer) matched.Add(file);
+        }
+
+        if (matched.Count == 0 && layer == "fire_plr_shot")
+        {
+            foreach (var (_, file) in entries)
+            {
+                var m = Mw6LayerName().Match(Path.GetFileName(file));
+                if (m.Success && m.Groups[1].Value.Equals("shot", StringComparison.OrdinalIgnoreCase))
+                    matched.Add(file);
+            }
+        }
+
+        if (matched.Count == 0)
+        {
+            var wantAlias = $"wpn_{token}_{layer}";
+            foreach (var (alias, file) in entries)
+            {
+                if (!alias.Equals(wantAlias, StringComparison.OrdinalIgnoreCase)) continue;
+                var isAds = IsAdsPath(file);
+                if (layer == "fire_plr_shot" && isAds) continue;
+                if (layer == "fire_plr_mech" && isAds) continue;
+                if (layer == "fire_plr_mech_ads" && !isAds) continue;
+                matched.Add(file);
+            }
+        }
+
+        return matched.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
 
     private static void WriteScript(string script, string weaponName, CodFireSet set, string target, bool cw25, bool heavyMinigun = false)
     {
@@ -456,6 +524,10 @@ public static partial class CodFireSound
     /// <summary>wpn_sm_pmike_fire_plr_mech_ads_03.lnn.85.48000.all.wav -> "fire_plr_mech_ads".</summary>
     [GeneratedRegex(@"^wpn_[a-z0-9]+_[a-z0-9]+_((?:fire|sup)_plr_[a-z_]+?)(?:_\d+)?\.", RegexOptions.IgnoreCase)]
     private static partial Regex LayerName();
+
+    /// <summary>MW6 filename without "fire_": wpn_pi_rsierra12_plr_shot_01.lnn.85.48000.all.wav -> "shot".</summary>
+    [GeneratedRegex(@"^wpn_[a-z0-9]+_[a-z0-9]+_plr_(shot|mech_ads|mech|transient|atmo_ext)(?:_\d+)?\.", RegexOptions.IgnoreCase)]
+    private static partial Regex Mw6LayerName();
 
     [GeneratedRegex(@"(?:^|_)((?:ar|sm|sh|lm|sn|dm|pi|la|me|br|mr)_[a-z0-9]+)(?:_|$)", RegexOptions.IgnoreCase)]
     private static partial Regex WeaponToken();

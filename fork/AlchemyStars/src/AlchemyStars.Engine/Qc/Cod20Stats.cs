@@ -153,6 +153,21 @@ public sealed partial class Cod20Stats
     /// <summary>Display name of the blueprint a part model belongs to (vm_jup_jp03_sm_pmike_bar_long_2516 -> its V2516 name), or null.</summary>
     public string? BlueprintName(string model) => blueprintNames.GetValueOrDefault(model);
 
+    /// <summary>Resolves a localized blueprint title from localize.json (e.g. jup_weapon/jup_jp07_sm_uzulup_v101 -> "Sweet Siren").</summary>
+    public string? BlueprintTitle(string weaponId, string variantTag)
+    {
+        var v = variantTag.Trim().ToLowerInvariant();
+        if (!v.StartsWith('v')) v = "v" + v;
+        var clean = weaponId.Trim().ToLowerInvariant();
+        if (clean.EndsWith("_mp", StringComparison.Ordinal)) clean = clean[..^3];
+        foreach (var game in CodFolders.GamePrefixes)
+        {
+            if (Lookup($"{game}_weapon/{clean}_{v}") is { } hit && !IsDevPlaceholder(hit))
+                return hit;
+        }
+        return Lookup($"weapon/{clean}_{v}") is { } bare && !IsDevPlaceholder(bare) ? bare : null;
+    }
+
     /// <summary>Stable blueprint asset key; unlike display names, it distinguishes identically named blueprints.</summary>
     public string? BlueprintKey(string model) => blueprintKeys.GetValueOrDefault(model);
 
@@ -197,23 +212,165 @@ public sealed partial class Cod20Stats
     }
 
     /// <summary>
-    /// Modifiers of one of the weapon's own parts. Barrels/stocks/grips use the CoD part name (bar_long); magazines are
-    /// matched by capacity, since the model token (mag_50_9p) and the attachment (drum_50_9mm) are named differently.
+    /// Modifiers of one of the weapon's own parts. Barrels/stocks/grips use the CoD part name (bar_long) with model-to-attachment
+    /// aliases (bar_hvy -> bar_heavy); magazines are matched by capacity.
     /// </summary>
     public IReadOnlyDictionary<string, float> PartMods(Weapon weapon, string token, int? capacity) => Mods(PartAttachment(weapon, token, capacity));
 
-    /// <summary>The CoD attachment of one of the weapon's own parts (see PartMods).</summary>
-    public string PartAttachment(Weapon weapon, string token, int? capacity) =>
-        capacity is { } clip && magazines.FirstOrDefault(m => m.Clip == clip && m.Name.StartsWith(weapon.Prefix, StringComparison.OrdinalIgnoreCase)).Name is { } mag
-            ? mag : weapon.Prefix + token;
+    /// <summary>The CoD attachment key of one of the weapon's own parts (see PartMods).</summary>
+    public string PartAttachment(Weapon weapon, string token, int? capacity)
+    {
+        if (capacity is { } clip && magazines.FirstOrDefault(m => m.Clip == clip && m.Name.StartsWith(weapon.Prefix, StringComparison.OrdinalIgnoreCase)).Name is { } mag)
+            return mag;
+
+        var knownAtts = weapon.Attachments is { Length: > 0 } arr
+            ? new HashSet<string>(arr, StringComparer.OrdinalIgnoreCase)
+            : null;
+        var famPrefix = FamilyPrefix(weapon.Name);
+        foreach (var alias in ExpandTokenAliases(token))
+        {
+            var fullKey = weapon.Prefix + alias;
+            if ((knownAtts?.Contains(fullKey) == true) || mods.ContainsKey(fullKey))
+                return fullKey;
+            if (famPrefix.Length > 0)
+            {
+                var famKey = famPrefix + alias;
+                if ((knownAtts?.Contains(famKey) == true) || mods.ContainsKey(famKey))
+                    return famKey;
+            }
+        }
+        return weapon.Prefix + token;
+    }
+
+    /// <summary>Expands model-name abbreviations to their MW2/MW3 attachment-name equivalents (e.g. bar_hvy -> bar_heavy).</summary>
+    public static IReadOnlyList<string> ExpandTokenAliases(string token)
+    {
+        if (string.IsNullOrWhiteSpace(token)) return [];
+        var list = new List<string> { token };
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { token };
+        void Add(string s)
+        {
+            if (s.Length > 0 && seen.Add(s)) list.Add(s);
+        }
+
+        if (token.Contains("_hvy", StringComparison.OrdinalIgnoreCase))
+            Add(Regex.Replace(token, "_hvy", "_heavy", RegexOptions.IgnoreCase));
+        if (token.Contains("_heavy", StringComparison.OrdinalIgnoreCase))
+            Add(Regex.Replace(token, "_heavy", "_hvy", RegexOptions.IgnoreCase));
+        if (token.Contains("bar_hvylong", StringComparison.OrdinalIgnoreCase))
+            Add(Regex.Replace(token, "bar_hvylong", "bar_heavylong", RegexOptions.IgnoreCase));
+        if (token.Contains("_med", StringComparison.OrdinalIgnoreCase))
+            Add(Regex.Replace(token, "_med", "_medium", RegexOptions.IgnoreCase));
+        if (token.Contains("_lng", StringComparison.OrdinalIgnoreCase))
+            Add(Regex.Replace(token, "_lng", "_long", RegexOptions.IgnoreCase));
+        if (token.Contains("_sht", StringComparison.OrdinalIgnoreCase))
+            Add(Regex.Replace(token, "_sht", "_short", RegexOptions.IgnoreCase));
+        if (string.Equals(token, "trig", StringComparison.OrdinalIgnoreCase))
+            Add("trigger");
+        else if (token.StartsWith("trig_", StringComparison.OrdinalIgnoreCase))
+            Add("trigger_" + token[5..]);
+        else if (token.StartsWith("trigger_", StringComparison.OrdinalIgnoreCase))
+            Add("trig_" + token[8..]);
+        if (string.Equals(token, "cyl", StringComparison.OrdinalIgnoreCase))
+            Add("cylinder");
+        else if (token.StartsWith("cyl_", StringComparison.OrdinalIgnoreCase))
+            Add("cylinder_" + token[4..]);
+        else if (token.StartsWith("cylinder_", StringComparison.OrdinalIgnoreCase))
+            Add("cyl_" + token[9..]);
+
+        foreach (var (compact, expanded) in new[]
+        {
+            ("barshort", "bar_short"), ("barlong", "bar_long"), ("barhvy", "bar_heavy"), ("barlight", "bar_light"),
+        })
+        {
+            if (token.Contains(compact, StringComparison.OrdinalIgnoreCase))
+                Add(Regex.Replace(token, compact, expanded, RegexOptions.IgnoreCase));
+            if (token.Contains(expanded, StringComparison.OrdinalIgnoreCase))
+                Add(Regex.Replace(token, expanded, compact, RegexOptions.IgnoreCase));
+        }
+
+        return list;
+    }
+
+    /// <summary>Returns true when a localize value is a raw internal dev placeholder or unlocalized key.</summary>
+    public static bool IsDevPlaceholder(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return true;
+        if (text.Contains('/', StringComparison.Ordinal)) return true;
+        if (!text.Any(char.IsWhiteSpace) && text.Contains('_', StringComparison.Ordinal))
+        {
+            foreach (var p in DevPrefixes)
+                if (text.StartsWith(p, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    private static readonly string[] DevPrefixes =
+        ["jup_", "iw9_", "iw8_", "iw7_", "t9_", "t10_", "s4_", "attachment_", "weapon_", "vm_"];
+
+    private static string FamilyPrefix(string weaponName)
+    {
+        var parts = weaponName.Split('_', StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length >= 4 && CodFolders.Game(weaponName) is not null
+            ? parts[0] + "_" + parts[1] + "_"
+            : "";
+    }
+
+    private static string ShortCodenamePrefix(string weaponName)
+    {
+        var parts = weaponName.Split('_', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 4 || CodFolders.Game(weaponName) is null) return "";
+        var last = parts[^1];
+        var codename = last is "mp" or "mpr" or "mpl" or "sp" or "cp" ? parts[^2] : last;
+        return parts[0] + "_" + codename + "_";
+    }
 
     /// <summary>
     /// English display name of a CoD attachment ("Thorn-90 Barrel"), from localize key JUP_ATTACHMENTS/&lt;NAME&gt; (MW3) or
-    /// ATTACHMENTS/&lt;NAME&gt; (MW2019 parts: fourx01 -> "VLK 4.0 Optic"); null when unknown. Keys are FNV-1a 64 of the
-    /// lowercased key with IW's offset basis (dump tools/loc.py), stored with or without the top bit.
+    /// ATTACHMENTS/&lt;NAME&gt; (MW2019 parts: fourx01 -> "VLK 4.0 Optic"); null when unknown or a raw dev placeholder.
+    /// Keys are FNV-1a 64 of the lowercased key with IW's offset basis (dump tools/loc.py), stored with or without the top bit.
     /// </summary>
-    public string? Name(string attachment) =>
-        CodFolders.GamePrefixes.Select(game => Lookup($"{game}_attachments/{attachment}")).FirstOrDefault(n => n is not null) ?? Lookup("attachments/" + attachment);
+    public string? Name(string attachment)
+    {
+        var hit = CodFolders.GamePrefixes.Select(game => Lookup($"{game}_attachments/{attachment}")).FirstOrDefault(n => n is not null)
+            ?? Lookup("attachments/" + attachment);
+        return hit is not null && !IsDevPlaceholder(hit) ? hit : null;
+    }
+
+    /// <summary>
+    /// Resolves a weapon part's localized English display name (or description with suffix "_desc") across
+    /// exact attachment key, weapon prefix, family prefix (e.g. jup_jp14_bar_heavy), short codename prefix,
+    /// and model-to-attachment token aliases.
+    /// </summary>
+    public string? ResolvePartName(Weapon weapon, string token, int? capacity, string suffix = "")
+    {
+        if (Name(PartAttachment(weapon, token, capacity) + suffix) is { } direct)
+            return direct;
+
+        var famPrefix = FamilyPrefix(weapon.Name);
+        var shortPrefix = ShortCodenamePrefix(weapon.Name);
+        foreach (var alias in ExpandTokenAliases(token))
+        {
+            if (Name(weapon.Prefix + alias + suffix) is { } byWeapon) return byWeapon;
+            if (famPrefix.Length > 0 && Name(famPrefix + alias + suffix) is { } byFamily) return byFamily;
+            if (shortPrefix.Length > 0 && Name(shortPrefix + alias + suffix) is { } byShort) return byShort;
+            if (Name(alias + suffix) is { } byBare) return byBare;
+        }
+        return null;
+    }
+
+    /// <summary>Resolves the localized English display name of a weapon (e.g. "TYR"), or null if unavailable.</summary>
+    public string? WeaponDisplayName(Weapon weapon)
+    {
+        if (!string.IsNullOrWhiteSpace(weapon.DisplayName) && !IsDevPlaceholder(weapon.DisplayName))
+            return weapon.DisplayName;
+        if (weapon.DisplayName.Contains('/', StringComparison.Ordinal) && Lookup(weapon.DisplayName) is { } fromKey && !IsDevPlaceholder(fromKey))
+            return fromKey;
+        var baseKey = weapon.Prefix.TrimEnd('_');
+        if (CodFolders.Game(weapon.Name) is { } game && Lookup($"{game}_weapon/{baseKey}") is { } byGame && !IsDevPlaceholder(byGame))
+            return byGame;
+        return Lookup($"weapon/{baseKey}") is { } plain && !IsDevPlaceholder(plain) ? plain : null;
+    }
 
     /// <summary>CoD description of the weapon (JUP_WEAPON/JUP_JP03_SM_PMIKE_DESC), or null.</summary>
     public string? Description(Weapon weapon) =>
@@ -378,6 +535,8 @@ public sealed partial class Cod20Stats
             yield return $"weapon.Bullet.DropOffStartRange = weapon.Bullet.DropOffStartRange * {N(range)}";
             yield return $"weapon.Bullet.EffectiveRange = weapon.Bullet.EffectiveRange * {N(range)}";
         }
+        if (scales.TryGetValue("fire_time_scale", out var fireTime) && fireTime > 0.1f)
+            yield return $"weapon.Primary.RPM = weapon.Primary.RPM / {N(fireTime)}";
     }
 
     /// <summary>MW Base base stats of a weapon (shared.lua values), see the reference-gun note for spread and recoil.</summary>

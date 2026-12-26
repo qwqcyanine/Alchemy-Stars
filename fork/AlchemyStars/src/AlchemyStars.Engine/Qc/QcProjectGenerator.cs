@@ -47,7 +47,9 @@ public sealed record QcProjectRequest(
     string Category = "",
     QcTrivia? Trivia = null,
     bool SurfaceGgx = false,
-    string Author = "");
+    string Author = "",
+    string BlueprintVfxConfig = "",
+    string MwBaseParticlesDirectory = "");
 
 /// <summary>ARC9 SWEP.Trivia values typed by the user; blank Manufacturer/Caliber come from the CoD dump, other blanks are left out.</summary>
 public sealed record QcTrivia(string Manufacturer = "", string Caliber = "", string Country = "", string Weight = "");
@@ -96,6 +98,7 @@ public static partial class QcProjectGenerator
     private const float Inches = 1 / 2.54f;
     private const float Fps = WorkspacePaths.StandardAnimationFramerate;
     private const string HandBone = "ValveBiped.Bip01_R_Hand";
+    private const string LeftHandBone = "ValveBiped.Bip01_L_Hand";
     private static readonly IkChainSpec LeftIk = new("j_shoulder_le", "j_elbow_le", "j_wrist_le", "tag_ik_loc_le");
     private static readonly IkChainSpec RightIk = new("j_shoulder_ri", "j_elbow_ri", "j_wrist_ri", "tag_ik_loc_ri");
 
@@ -111,8 +114,11 @@ public static partial class QcProjectGenerator
         ("sprint_offset", "sprint_offset_additive", false),
         ("super_sprint_loop", "super_sprint_loop", true),
         ("super_sprint_offset", "super_sprint_offset_additive", false),
+        ("freefall_loop", "freefall_loop", true),
         ("grip_ang_offset", "pose_l_gripang", false),
         ("grip_vert_offset", "pose_l_gripvert", false),
+        ("grip_gl_offset", "pose_l_gl", false),
+        ("grip_mk01_offset", "pose_l_mk01", false),
         ("empty_offset", "idle_empty", false),
     ];
 
@@ -156,11 +162,20 @@ public static partial class QcProjectGenerator
         ("muzzle", ["tag_flash"]), ("shell_eject", ["tag_brass"]), ("mag", ["j_mag1", "tag_mag_attach"]),
         ("camera", ["tag_camera", "tag_playerhelmet"]), ("reflex", ["tag_reflex"]), ("holo", ["tag_holo"]),
         ("scope", ["tag_scope"]), ("acog", ["tag_acog_2"]), ("hybrid", ["tag_hybrid"]), ("align", ["tag_align_gun"]),
+        ("tag_sling", ["tag_sling"]), ("tag_weapon_focus", ["tag_weapon_focus"]),
     ];
 
     private static readonly string[] SkippedClips = ["branched", "transition", "additive", "pose", "settle", "non_loop", "override", "retracted", "hybrid", "nvg"];
-    private static readonly string[] SequenceClips = ["idle", "raise", "pullout", "drop", "putaway", "fire", "rechamber", "reload", "inspect", "melee", "selectsemi", "ads_up", "ads_down",
-        "gl_idle", "gl_fire", "gl_reload", "gl_togrenade", "gl_fromgrenade", "gl_raise", "gl_drop", "gl_ads_up", "gl_ads_down"];
+    private static readonly string[] SequenceClips = [
+        "idle", "raise", "pullout", "drop", "putaway", "fire", "rechamber", "reload", "inspect", "melee", "selectsemi", "ads_up", "ads_down",
+        "gl_idle", "gl_to_gl", "gl_to_idle", "gl_togrenade", "gl_fromgrenade", "gl_draw", "gl_holster", "gl_raise", "gl_drop",
+        "gl_fire", "gl_fire_ads", "gl_ads_up", "gl_ads_down", "gl_reload", "gl_reload_fast", "gl_inspect", "gl_melee", "gl_melee_hit",
+        "gl_sprint_in", "gl_sprint_out", "gl_super_sprint_in", "gl_super_sprint_out", "gl_jog_out",
+        "mk01_idle", "mk01_to_mk01", "mk01_to_idle", "mk01_draw", "mk01_holster",
+        "mk01_fire", "mk01_fire_ads", "mk01_ads_up", "mk01_ads_down",
+        "mk01_reload_start", "mk01_reload_loop", "mk01_reload_end", "mk01_inspect", "mk01_melee", "mk01_melee_hit",
+        "mk01_sprint_in", "mk01_sprint_out", "mk01_super_sprint_in", "mk01_super_sprint_out", "mk01_jog_out",
+    ];
 
     private static IReadOnlyList<(string Key, string Value)> Trivia(QcTrivia? typed, Cod20Stats? stats, Cod20Stats.Weapon? weapon)
     {
@@ -224,11 +239,13 @@ public static partial class QcProjectGenerator
             // ARC9-COD2019 drives aim_blend (0 hip, 1 ADS); MW Base drives aim_offset. CW 2.5 uses procedural sights.
             var aimParam = isArc9 ? "aim_blend" : "aim_offset";
             var (viewMeshes, worldMeshes, worldPlan) = WriteMeshes(output, staging, hands, weapon, receiver, groups, separate, request.IncludeHands, mwOnly);
+            var isRevolver = IsRevolver(weaponStem, groups);
             if (isCw25)
                 return GenerateCw25(request, output, staging, hands, weapon, weaponStem, receiver, groups, emptyDefaults, plan, viewMeshes, worldMeshes, worldPlan, bones, notes);
 
             // Animations
             var clips = Clips(request.AnimationDirectory);
+            AliasNumberedRevolverReloads(clips);
             var idle = clips.GetValueOrDefault("idle") ?? throw new InvalidDataException("动画目录缺少 idle / Animation folder has no idle clip.");
             var lengths = new Dictionary<string, int> { ["idle"] = Bake(plan, idle, Path.Combine(output, "anims", "idle.smd")) };
             // IronSights only trims the CoD ADS hold pose (aim_offset) onto screen centre.
@@ -242,7 +259,8 @@ public static partial class QcProjectGenerator
             var sequenceSources = new Dictionary<string, string>();
             foreach (var group in clips.Where(clip => SequenceName(clip.Key) is not null)
                 .GroupBy(clip => clip.Key.StartsWith("ads_", StringComparison.Ordinal) ? clip.Key : string.Join('_', clip.Key.Split('_').Where(token => token != "ads")))
-                .OrderBy(group => group.Key, StringComparer.Ordinal))
+                .OrderBy(group => group.Key == "idle" ? 0 : 1)
+                .ThenBy(group => group.Key, StringComparer.Ordinal))
             {
                 var hip = group.FirstOrDefault(clip => clip.Key == group.Key);
                 if (hip.Value is null) continue;
@@ -257,7 +275,7 @@ public static partial class QcProjectGenerator
                 if (useMw && name.StartsWith("reload", StringComparison.Ordinal) && MagSeatFrame(hip.Value) is { } seat) magSeats[name] = seat;
                 if (MagSwapFrame(hip.Value) is { } swap) magSwaps[name] = swap;
                 if (ads.Value is not null) Bake(plan, ads.Value, Path.Combine(output, "anims", ads.Key + ".smd"), basePose: idle);
-                var eventLines = Events(hip.Value, name).ToArray();
+                var eventLines = Events(hip.Value, name, emitShellEject: !isRevolver).ToArray();
                 var body = new StringBuilder();
                 // MW Base plays Ads_In on its own clock but swaps to Idle + aim_offset at cycle 0.5, and the client starts the
                 // clip a frame or two after AimDelta (measured cycle 0.29 vs AimDelta 0.43), so the gun jumped at the swap.
@@ -295,15 +313,29 @@ public static partial class QcProjectGenerator
             {
                 // ARC9-only layer: MW Base's super sprint transitions carry the pose, and its output must stay unchanged.
                 if (useMw && layer == "super_sprint_offset") continue;
+                var hasGl = bones.Contains("tag_grenade_launcher") || clips.Keys.Any(k => k.StartsWith("gl_fire", StringComparison.OrdinalIgnoreCase) || k.StartsWith("gl_idle", StringComparison.OrdinalIgnoreCase));
+                var hasMk01 = bones.Contains("tag_shtgn_attach") || clips.Keys.Any(k => k.StartsWith("mk01_fire", StringComparison.OrdinalIgnoreCase) || k.StartsWith("mk01_idle", StringComparison.OrdinalIgnoreCase));
+                if (layer == "grip_gl_offset" && !hasGl) continue;
+                if (layer == "grip_mk01_offset" && !hasMk01) continue;
                 // Weapon clips first; shared locomotion (another gun's rig) only fills gaps. IW7 names vertical grip pose "pose_grip" or "grip_pose".
-                var own = Find(clips, source) ?? (layer == "grip_vert_offset" ? (Find(clips, "pose_grip") ?? Find(clips, "grip_pose")) : null);
+                var own = Find(clips, source) ?? layer switch
+                {
+                    "grip_vert_offset" => Find(clips, "pose_grip") ?? Find(clips, "grip_pose"),
+                    "grip_gl_offset" => Find(clips, "pose_l_ubgl") ?? Find(clips, "pose_l_m203") ?? Find(clips, "gl_idle"),
+                    "grip_mk01_offset" => Find(clips, "pose_l_masterkey") ?? Find(clips, "pose_l_ubsh") ?? Find(clips, "mk01_idle"),
+                    _ => null,
+                };
                 // MW Base holds ADS only through aim_offset (Ads_In then returns to Idle). Without ads_additive use the
                 // ads_up end pose; a shared ads_additive is the other rig's left arm and has no tag_ads move at all.
                 var adsHold = layer == "aim_offset" && own is null && useMw && clips.ContainsKey("ads_up")
                     ? Path.Combine(output, "anims", "ads_up.smd") : null;
                 // Super sprint is borrowed like x123 borrows mike4 (both targets): the whole clip as a delta, hands kept on by ikrule.
                 var file = own ?? adsHold ?? Find(locomotion, source);
-                if (file is null) { missing.Add(layer); continue; }
+                if (file is null)
+                {
+                    if (layer is not ("freefall_loop" or "grip_gl_offset" or "grip_mk01_offset")) missing.Add(layer);
+                    continue;
+                }
                 var smd = Path.Combine(output, "anims", layer + ".smd");
                 var text = new StringBuilder(Heading("Subtracted animations"));
                 float upper = 1;
@@ -359,7 +391,10 @@ public static partial class QcProjectGenerator
                 }
                 else if (loop)
                 {
-                    var frames = Bake(plan, file, smd);
+                    var isSuper = layer.StartsWith("super_sprint", StringComparison.Ordinal);
+                    var frames = IsAdditiveClip(file)
+                        ? Bake(plan, idle, smd, [new AnimationLayerSpec(file, AnimationLayerKind.Additive)], leftIk: !isSuper)
+                        : Bake(plan, file, smd, leftIk: !isSuper);
                     text.AppendLine($"$animation a_{layer}_ref \"anims/{layer}.smd\"");
                     text.AppendLine($"$animation a_{layer}_zero \"anims/{HeldIdle(output, layer, frames)}\" fps {Number(Fps)} subtract a_idle_ref 0");
                     text.AppendLine($"$animation a_{layer} \"anims/{layer}.smd\" fps {Number(Fps)} subtract a_{layer}_ref 0");
@@ -368,8 +403,9 @@ public static partial class QcProjectGenerator
                 {
                     // pose_l_* is CoD's left-hand pose layer: bake it like the converter's LeftHandPoseFile (additive over idle, IK on).
                     var grip = layer.StartsWith("grip_", StringComparison.Ordinal);
+                    var isSuper = layer.StartsWith("super_sprint", StringComparison.Ordinal);
                     if (grip) Bake(plan, idle, smd, [GripTarget(plan, idle, file, staging)], leftHandPose: file);
-                    else Bake(plan, idle, smd, [new AnimationLayerSpec(file, AnimationLayerKind.Normal)]);
+                    else Bake(plan, idle, smd, [new AnimationLayerSpec(file, IsAdditiveClip(file) ? AnimationLayerKind.Additive : AnimationLayerKind.Normal)], leftIk: !isSuper);
                     text.AppendLine($"$animation a_{layer}_zero \"anims/idle.smd\" subtract a_idle_ref 0");
                     text.AppendLine($"$animation a_{layer} \"anims/{layer}.smd\" subtract a_idle_ref 0");
                 }
@@ -426,7 +462,9 @@ public static partial class QcProjectGenerator
                 {
                     // akilo47 sprint_in/sprint_out: a held idle timed to the clip plus the clip as a delta layer. In-transitions
                     // subtract frame 0 (rest -> pose), out-transitions their last frame (pose -> rest, ends on idle).
-                    var frames = Bake(plan, file, smd);
+                    var frames = own is not null && IsAdditiveClip(own)
+                        ? Bake(plan, idle, smd, [new AnimationLayerSpec(own, AnimationLayerKind.Additive)], leftIk: !super)
+                        : Bake(plan, file, smd, leftIk: !super);
                     var reference = sequence.EndsWith("_out", StringComparison.Ordinal) ? frames - 1 : 0;
                     transition.Append(Heading("To Sub")).AppendLine($"$animation a_{sequence}_ref \"anims/{sequence}.smd\"");
                     transition.Append(Heading("Delta")).AppendLine($"$sequence \"a_{sequence}\" {{\n\t\"anims/{sequence}.smd\"\n\tsubtract a_{sequence}_ref {reference}\n\tdelta\n\tfps {Number(Fps)}\n}}\n");
@@ -442,7 +480,10 @@ public static partial class QcProjectGenerator
                 else
                 {
                     // Transitions carry the full sprint pose (MW Base drives no sprint_offset); the locomotion scale only tames loops.
-                    lengths[sequence] = own is not null ? Bake(plan, own, smd, basePose: idle)
+                    lengths[sequence] = own is not null
+                        ? (IsAdditiveClip(own)
+                            ? Bake(plan, idle, smd, [new AnimationLayerSpec(own, AnimationLayerKind.Additive)], leftIk: !super)
+                            : Bake(plan, own, smd, basePose: idle, leftIk: !super))
                         : Bake(plan, idle, smd, [new AnimationLayerSpec(WeaponOnlyDelta(file, false, staging, 1), AnimationLayerKind.Additive)]);
                     body.AppendLine($"\t\"anims/{sequence}.smd\"");
                 }
@@ -567,29 +608,29 @@ public static partial class QcProjectGenerator
             var fire = soundScript is null || CodFireSound.Token(weapon.FilePath) is not { } codToken ? null
                 : CodFireSound.Build(request.SoundDirectory!.Trim(), output, weaponName, codToken, soundScript, tail: useArc9);
             if (fire is not null) notes.AddRange(fire.Log.Select(line => "fire sound: " + line));
-            // Foley: aliases the 5004 events fire -> exported files copied to sound/ and registered by sound.Add.
-            var sounds = soundScript is null ? null
-                : CodSoundResolver.Resolve(CodSoundResolver.Aliases(sequenceSources.Values), request.SoundDirectory!.Trim(), output, weaponName, soundScript);
-            var melee = soundScript is null || CodFireSound.Token(weapon.FilePath) is not { } meleeToken ? null
-                : CodSoundResolver.Melee(request.SoundDirectory!.Trim(), output, meleeToken, arc9: !mwOnly);
-            if (mwOnly)
+            // Foley + melee: resolved for ARC9 right here; for MW Base resolved after WriteMwBaseAkimboModels so Akimbo clips are included too.
+            CodSoundSet? sounds = null;
+            CodMeleeSet? melee = null;
+            if (soundScript is not null && !mwOnly)
             {
-                AddMeleeSounds(Path.Combine(output, "animations_basic.qc"), melee);
-                notes.Add(melee is null ? "melee sound: no iw9/wpn/melee export, using MW Base's MW_Melee.*_Large" : $"melee sound: {melee.Swing} / {melee.Flesh}");
+                sounds = CodSoundResolver.Resolve(CodSoundResolver.Aliases(sequenceSources.Values), request.SoundDirectory!.Trim(), output, weaponName, soundScript);
+                melee = CodFireSound.Token(weapon.FilePath) is not { } meleeToken ? null
+                    : CodSoundResolver.Melee(request.SoundDirectory!.Trim(), output, meleeToken, arc9: true);
             }
             // Integrally suppressed barrels (barsil) carry tag_flash_silenced instead of tag_flash.
             var suppressed = groups.SelectMany(group => group).Where(item => Plan([item.Part with { ParentBoneTag = "" }]).Skeleton.Bones
                 .Any(bone => string.Equals(bone.Name, "tag_flash_silenced", StringComparison.OrdinalIgnoreCase))).Select(item => item.Token).ToHashSet();
 
+            string[] worldKeep = [];
             {
                 // Bones that must always be set up (akilo47 bones_weapon.qc): Source skips bones nothing uses, so an
                 // attachment bonemerged onto tag_sight_on2 etc. would read an unset matrix and float off the gun, and the
                 // ikrule touch targets would leave the hands with nothing to reach. All weapon/attachment tags qualify.
                 var keep = groups.SelectMany(group => group).SelectMany(item => Plan([item.Part with { ParentBoneTag = "" }]).Skeleton.Bones.Select(bone => bone.Name!))
                     .Append(LeftIk.TargetBone).Append(RightIk.TargetBone).Concat(SightMounts)
-                    .Concat(["tag_elo", "tag_thermal", "tag_phase", "tag_smart", "tag_silencer", "tag_folding_grip", "tag_grip_attach", "tag_laser"])
+                    .Concat(["tag_elo", "tag_thermal", "tag_phase", "tag_smart", "tag_silencer", "tag_folding_grip", "tag_grip_attach", "tag_laser", "tag_grenade_launcher", "tag_shtgn_attach", "tag_pistol_offset"])
                     .Where(name => bones.Contains(name) && !sockets.Contains(name))
-                    .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal);
+                    .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToArray();
                 File.AppendAllText(Path.Combine(output, separate ? "bones_weapon.qc" : "bones.qci"), "\n// Bonemerge and IK targets\n" + Bonemerges(keep));
                 var hasStrap = viewMeshes.Contains("$bodygroup \"strap\"", StringComparison.Ordinal);
                 if (hasStrap && !separate)
@@ -598,12 +639,13 @@ public static partial class QcProjectGenerator
                     if (strapJiggle.Length > 0)
                         File.AppendAllText(Path.Combine(output, "bones.qci"), "\n// Sling strap physics\n" + strapJiggle);
                 }
-                // ARC9 attaches pack parts onto the world model too.
-                if (useArc9)
+                // ARC9 and MW Base (native TPIK + underbarrels + tag_pistol_offset) attach pack parts onto the world model too.
+                if (useArc9 || mwOnly)
                 {
                     var worldNames = worldPlan.Skeleton.Bones.Select(bone => bone.Name!).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                    File.AppendAllText(Path.Combine(output, "bones_worldmodel.qci"), "\n// Bonemerge targets\n" + Bonemerges(keep.Where(worldNames.Contains)));
-                    if (hasStrap)
+                    worldKeep = keep.Where(worldNames.Contains).ToArray();
+                    File.AppendAllText(Path.Combine(output, separate ? "bones_weapon_worldmodel.qc" : "bones_worldmodel.qci"), "\n// Bonemerge targets\n" + Bonemerges(worldKeep));
+                    if (useArc9 && hasStrap)
                     {
                         var worldStrapJiggle = JiggleStrapBones(worldBones);
                         if (worldStrapJiggle.Length > 0)
@@ -647,10 +689,11 @@ public static partial class QcProjectGenerator
                 item => stats.PartMods(codStats, item.Token, QcAttachments.Capacity(item.Token)));
             // suffix "" = display name, "_desc" = CoD description (same localize key + _DESC).
             Dictionary<string, string>? PartStrings(string suffix) => codStats is null || stats is null ? null : groups.SelectMany(group => group)
-                .Select(item => (item.Token, Name: stats.Name(stats.PartAttachment(codStats, item.Token, QcAttachments.Capacity(item.Token)) + suffix)
-                    // Some parts are named per weapon family (JUP_JP03_PGRIP_TAC, JUP_JP03_BARSIL): jup_jp03_ + token.
-                    ?? stats.Name(string.Join('_', codStats.Name.Split('_').Take(2)) + "_" + item.Token + suffix)))
+                .Select(item => (item.Token, Name: stats.ResolvePartName(codStats, item.Token, QcAttachments.Capacity(item.Token), suffix)))
                 .Where(item => item.Name is not null).ToDictionary(item => item.Token, item => item.Name!);
+            var printName = request.PrintName.Trim();
+            if (printName.Length == 0 && codStats is not null && stats is not null)
+                printName = stats.WeaponDisplayName(codStats) ?? "";
             var partNames = PartStrings("");
             var partIcons = groups.SelectMany(group => group)
                 .Select(item => (item.Token, Icon: AttachmentIcon(request.IconDirectory, item.Part.FilePath, Path.Combine(output, "materials"), $"{materials.TrimEnd('/')}/icons/{item.Token}")))
@@ -674,7 +717,7 @@ public static partial class QcProjectGenerator
                 var sight = File.Exists(adsUp) ? SolveSight(Path.Combine(output, "anims", "idle.smd"), adsUp) : null;
                 var muzzleOffsets = CollectMuzzleOffsets(groups);
                 var arc9Lua = Arc9Lua.Write(output, new(weaponName, $"models/{modelDirectory}v_{weaponName}.mdl", $"models/{modelDirectory}w_{weaponName}.mdl",
-                        groups.Select(group => group.Select(item => (item.Token, RootBone(item.Part.FilePath))).ToArray()).ToArray(), arc9Sequences, sight, request.PrintName.Trim(), sounds?.Aliases.Keys.ToHashSet(), BulletBones(plan.Skeleton), magSwaps,
+                        groups.Select(group => group.Select(item => (item.Token, RootBone(item.Part.FilePath))).ToArray()).ToArray(), arc9Sequences, sight, printName, sounds?.Aliases.Keys.ToHashSet(), BulletBones(plan.Skeleton), magSwaps,
                         emptyDefaults, suppressed, fire, codStats, partMods, partNames, partIcons, pack, bones, request.SubCategory.Trim(),
                         WeaponIcon(request.IconDirectory, weaponName, codName, Path.Combine(output, "materials"), notes, arc9: true), muzzleOffsets, codGripPoses, BarrelTags(plan.Skeleton),
                         request.Category.Trim(), codStats is null ? null : stats!.Description(codStats), PartStrings("_desc"), Trivia(request.Trivia, stats, codStats), melee));
@@ -682,28 +725,52 @@ public static partial class QcProjectGenerator
             }
             var attachmentDirectory = $"{modelDirectory}attachments/{weaponName}/";
             var attachmentQcs = separate ? WriteAttachmentModels(output, staging, groups, attachmentDirectory, common, clips) : [];
+            var akimboSpec = DetectMwBaseAkimbo(modelDirectory, weaponName, clips, sequences, locomotion);
+            IReadOnlyList<string> akimboBodies = [];
+            if (akimboSpec is not null)
+            {
+                var akimboQcs = WriteMwBaseAkimboModels(output, modelDirectory, weaponName, materials, common, receiver,
+                    plan, worldBones, worldKeep, clips, locomotion, idle, layers, separate, request.MwLayout == QcMwLayout.SingleFile, isRevolver, akimboSpec, out akimboSpec, out akimboBodies);
+                attachmentQcs.AddRange(akimboQcs);
+            }
+            if (soundScript is not null && mwOnly)
+            {
+                sounds = CodSoundResolver.Resolve(CodSoundResolver.Aliases(sequenceSources.Values.Concat(akimboBodies)), request.SoundDirectory!.Trim(), output, weaponName, soundScript);
+                melee = CodFireSound.Token(weapon.FilePath) is not { } meleeToken ? null
+                    : CodSoundResolver.Melee(request.SoundDirectory!.Trim(), output, meleeToken, arc9: false);
+                AddMeleeSounds(Path.Combine(output, "animations_basic.qc"), melee);
+                notes.Add(melee is null ? "melee sound: no iw9/wpn/melee export, using MW Base's MW_Melee.*_Large" : $"melee sound: {melee.Swing} / {melee.Flesh}");
+            }
             if (separate) FormatOfficialFiles(output, new[] { viewQc, worldQc }.Concat(attachmentQcs));
+            var barrelMounts = groups.SelectMany(group => group).ToDictionary(item => item.Token,
+                item => Plan([item.Part with { ParentBoneTag = "" }]).Skeleton.Bones.Select(bone => bone.Name!).ToHashSet(StringComparer.OrdinalIgnoreCase));
+            var hideOnWorldModel = barrelMounts
+                .Where(pair => pair.Value.Contains("j_bullet_loader"))
+                .Select(pair => pair.Key)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
             var lua = MwBaseLua.Write(output, new(weaponName, $"models/{modelDirectory}v_{weaponName}.mdl", $"models/{modelDirectory}w_{weaponName}.mdl",
                 $"models/{attachmentDirectory}", groups.Select(group => group.Select(item => (item.Token, RootBone(item.Part.FilePath))).ToArray()).ToArray(),
                 sequences.Select(name => (name, lengths.GetValueOrDefault(name, 1), magSeats.TryGetValue(name, out var seat) ? seat : checkpoints.GetValueOrDefault(name))).ToArray(),
-                layers.Where(layer => layer.StartsWith("grip_", StringComparison.Ordinal)).ToArray(), request.PrintName.Trim(),
+                layers.Where(layer => layer.StartsWith("grip_", StringComparison.Ordinal)).ToArray(), printName,
                 separate ? null : groups.Select(GroupName).ToArray(),
                 separate ? groups.SelectMany(group => group).Select(item => (item.Token, Rounds: MagazineRounds(item.Part)))
                     .Where(item => item.Rounds is not null).ToDictionary(item => item.Token, item => item.Rounds!.Value) : null,
                 emptyDefaults, suppressed, fire,
                 // Mount tags shared MW Base sights/muzzles/lasers/grips bonemerge onto: on the viewmodel, and per barrel.
                 bones,
-                groups.SelectMany(group => group).ToDictionary(item => item.Token,
-                    item => Plan([item.Part with { ParentBoneTag = "" }]).Skeleton.Bones.Select(bone => bone.Name!).ToHashSet(StringComparer.OrdinalIgnoreCase)),
+                barrelMounts,
                 viewMeshes.Contains("$bodygroup \"laser\"", StringComparison.Ordinal),
                 // Shared grips/lasers follow tag_barrel_attach as VElements placed at each barrel's own mount tags.
                 groups.SelectMany(group => group).ToDictionary(item => item.Token, item => BarrelTags(Plan([item.Part with { ParentBoneTag = "" }]).Skeleton)),
                 codGripPoses, codStats,
-                partMods, partNames, partIcons, pack, request.SubCategory.Trim(), WeaponIcon(request.IconDirectory, weaponName, codName, Path.Combine(output, "materials"), notes)));
+                partMods, partNames, partIcons, pack, request.SubCategory.Trim(), WeaponIcon(request.IconDirectory, weaponName, codName, Path.Combine(output, "materials"), notes),
+                Akimbo: akimboSpec,
+                HideOnWorldModel: hideOnWorldModel.Count > 0 ? hideOnWorldModel : null,
+                IsRevolverOverride: isRevolver));
             if (separate && Directory.Exists(request.BlueprintDirectory.Trim()))
             {
                 var blueprintQcs = WriteBlueprints(request, output, staging, weaponStem, receiver, groups, attachmentDirectory, common, materials, clips,
-                    weaponName, stats, notes);
+                    weaponName, codName, stats, sequences, akimboSpec, bones, notes);
                 FormatOfficialFiles(BlueprintOutput(output), blueprintQcs);
                 attachmentQcs.AddRange(blueprintQcs);
             }
@@ -728,10 +795,10 @@ public static partial class QcProjectGenerator
             "drop" or "putaway" => "holster",
             "ads_up" => "ads_in",
             "ads_down" => "ads_out",
+            "gl_togrenade" => "gl_to_gl",
+            "gl_fromgrenade" => "gl_to_idle",
             "gl_raise" => "gl_draw",
             "gl_drop" => "gl_holster",
-            "gl_ads_up" => "gl_ads_in",
-            "gl_ads_down" => "gl_ads_out",
             _ => "semi",
         });
     }
@@ -740,6 +807,8 @@ public static partial class QcProjectGenerator
     public static string? EventLine(string note, int frame, string sequence, ref bool checkpointSeen)
     {
         note = note.Trim();
+        var comma = note.IndexOf(',');
+        if (comma > 0) note = note[..comma].Trim();
         var hadPsPrefix = note.StartsWith("ps_", StringComparison.OrdinalIgnoreCase);
         if (hadPsPrefix) note = note[3..].Trim();
         if ((hadPsPrefix && note.Length > 0 && !note.Equals("snd_none", StringComparison.OrdinalIgnoreCase))
@@ -794,10 +863,23 @@ public static partial class QcProjectGenerator
     }
 
     [GeneratedRegex(@"^\$sequence ""melee_(hit|miss)_\d+"" \{")] private static partial Regex MeleeSequence();
-    [GeneratedRegex(@"^(?:viewmodel_|[vw]m_)(.+?)_rec(?:_|$)", RegexOptions.IgnoreCase)] private static partial Regex ReceiverName();
+    [GeneratedRegex(@"^(?:viewmodel_|[vw]m_)?(.+?)_(?:rec|receiver)(?:_|$)", RegexOptions.IgnoreCase)] private static partial Regex ReceiverName();
     [GeneratedRegex(@"sightglass|sights?_glass|sightalpha|sights_holo", RegexOptions.IgnoreCase)] private static partial Regex BuiltInHoloGlass();
 
-    private static IEnumerable<string> Events(string file, string sequence)
+    internal static bool IsRevolver(string weaponStem, IReadOnlyList<(ModelPartSpec Part, string Token)[]> groups)
+    {
+        if (groups.SelectMany(g => g).Any(item =>
+                item.Token.StartsWith("cylinder", StringComparison.OrdinalIgnoreCase)
+                || item.Token.StartsWith("cyl", StringComparison.OrdinalIgnoreCase)))
+            return true;
+        var lower = weaponStem.ToLowerInvariant();
+        return lower.Contains("rsierra", StringComparison.Ordinal)
+            || lower.Contains("cpapa", StringComparison.Ordinal)
+            || lower.Contains("swhiskey", StringComparison.Ordinal)
+            || lower.Contains("revolver", StringComparison.Ordinal);
+    }
+
+    private static IEnumerable<string> Events(string file, string sequence, bool emitShellEject = true, bool hasWeaponFocus = true)
     {
         var animation = CastReader.Load(file).RootNodes.SelectMany(DescendantsAndSelf).OfType<AnimationNode>().FirstOrDefault();
         var lines = new List<(int Frame, string Line)>();
@@ -806,22 +888,54 @@ public static partial class QcProjectGenerator
         if (sequence.StartsWith("fire", StringComparison.Ordinal))
         {
             lines.Add((0, "{ event 9001 0 \"MuzzleFlash muzzle\" }"));
+            if (emitShellEject)
+                lines.Add((0, "{ event 6001 0 \"shell_eject\" }"));
+        }
+        else if (sequence.StartsWith("gl_fire", StringComparison.Ordinal))
+        {
+            lines.Add((0, "{ event 9001 0 \"UnderbarrelMuzzleFlash muzzle\" }"));
+        }
+        else if (sequence.StartsWith("mk01_fire", StringComparison.Ordinal))
+        {
+            lines.Add((0, "{ event 9001 0 \"UnderbarrelMuzzleFlash muzzle\" }"));
             lines.Add((0, "{ event 6001 0 \"shell_eject\" }"));
         }
         if (animation is not null)
         {
             var scale = animation.Framerate > 0 ? Fps / animation.Framerate : 1;
             var checkpoint = false;
+            var isBlueprintInspect = sequence.StartsWith("inspect_v", StringComparison.OrdinalIgnoreCase);
             // CoD clips carry the foley of every magazine variant (inspect has plain + smag + xmag); keep this sequence's own.
             var variant = QcAttachments.VariantOf(sequence);
             foreach (var (note, frame) in animation.NotificationTracks
                 .SelectMany(track => Frames(track.KeyFrameBuffer).Select(value => (Name: track.Name ?? "", Frame: (int)MathF.Round(value * scale))))
                 .Where(item => !item.Name.Contains("wfoly", StringComparison.OrdinalIgnoreCase) || QcAttachments.VariantOf(item.Name) == variant)
                 .OrderBy(item => item.Frame))
+            {
+                if (isBlueprintInspect && BlueprintInspectVfxEvent(note, frame, hasWeaponFocus) is { } vfxLine)
+                {
+                    lines.Add((frame, vfxLine));
+                    continue;
+                }
                 if (EventLine(note, frame, sequence, ref checkpoint) is { } line)
                     lines.Add(reset is { } cut && line.Contains("ResetBullets", StringComparison.Ordinal) ? (cut, $"{{ event 9031 {cut} \"ResetBullets\" }}") : (frame, line));
+            }
         }
         return lines.OrderBy(item => item.Frame).Select(item => item.Line);
+    }
+
+    private static string? BlueprintInspectVfxEvent(string rawNote, int frame, bool hasWeaponFocus)
+    {
+        var parts = rawNote.Split(',');
+        if (parts.Length < 2) return null;
+        if (!parts[0].Trim().Equals("fx_playfxontag", StringComparison.OrdinalIgnoreCase)) return null;
+        var fxPath = parts[1].Trim().ToLowerInvariant();
+        var tag = parts.Length >= 3 ? parts[2].Trim().ToLowerInvariant() : "";
+        if (tag == "tag_camera") return null; // avoid blinding the viewport with full-screen camera FX
+        if (fxPath.Contains("gun_flash", StringComparison.Ordinal) || fxPath.Contains("flash", StringComparison.Ordinal))
+            return $"{{ event 9001 {frame} \"Inspect_Flash tag_sling\" }}";
+        var attach = hasWeaponFocus && (tag == "tag_weapon_focus" || tag.Length == 0) ? "tag_weapon_focus" : "tag_sling";
+        return $"{{ event 9001 {frame} \"Inspect_Aura {attach}\" }}";
     }
 
     /// <summary>
@@ -1372,18 +1486,19 @@ public static partial class QcProjectGenerator
     private static Quaternion ToQuaternion(Vector4 value) => new(value.X, value.Y, value.Z, value.W);
 
     private static int Bake(SkeletonMergePlan plan, string file, string output, IReadOnlyList<AnimationLayerSpec>? layers = null, string? basePose = null,
-        string leftHandPose = "", bool leftIk = true, string leftIkTarget = "", bool smoothIkTransitions = false)
+        string leftHandPose = "", bool leftIk = true, string leftIkTarget = "", bool smoothIkTransitions = false, bool rightIk = true)
     {
         // Camera-only clips (ads_up/down, idle_empty: just tag_ads) leave the arms in bind pose;
         // play them as a Normal layer over idle and keep only the clip's own length.
         int? trim = null;
-        if (layers is null && basePose is not null && file != basePose && !AnimatesBone(file, RightIk.EndBone))
+        if (layers is null && basePose is not null && file != basePose && !AnimatesBone(file, RightIk.EndBone) && !AnimatesBone(file, LeftIk.EndBone))
         {
             trim = (int)MathF.Ceiling(AnimationClipMetadataReader.Read(file, Fps).FrameCount);
             layers = [new AnimationLayerSpec(file, AnimationLayerKind.Normal)];
             file = basePose;
         }
-        var job = new AnimationExportJob(file, Path.GetFileNameWithoutExtension(output), Path.GetDirectoryName(output)!, Fps, EnableLeftHandIk: leftIk, LeftHandPoseFile: leftHandPose, Layers: layers);
+        var job = new AnimationExportJob(file, Path.GetFileNameWithoutExtension(output), Path.GetDirectoryName(output)!, Fps,
+            EnableLeftHandIk: leftIk, EnableRightHandIk: rightIk, LeftHandPoseFile: leftHandPose, Layers: layers);
         var baked = AnimationConverter.Bake(plan, AnimationExportEngine.ToCompatibilityAnimation(job),
             AnimationExportEngine.ToIkSettings(LeftIk, leftIkTarget), AnimationExportEngine.ToIkSettings(RightIk, ""), false, false,
             smoothIkTransitions: smoothIkTransitions);
@@ -1683,7 +1798,11 @@ public static partial class QcProjectGenerator
     /// </summary>
     private static string? BulletPoses(SkeletonMergePlan plan, Dictionary<string, string> clips, string token, string output)
     {
-        var clip = (QcAttachments.Capacity(token) is { } capacity ? clips.GetValueOrDefault($"bullet_additive_{capacity}") : null)
+        var clip = (QcAttachments.Capacity(token) is { } capacity
+                ? clips.GetValueOrDefault($"bullet_additive_{capacity}")
+                    ?? clips.GetValueOrDefault($"bullet_additive_{capacity}rnd")
+                    ?? clips.GetValueOrDefault($"bullet_additive_{capacity}rd")
+                : null)
             ?? clips.GetValueOrDefault("bullet_additive");
         if (clip is null) return null;
         var name = $"att_{token}_bullets";
@@ -1863,7 +1982,7 @@ public static partial class QcProjectGenerator
     /// bone is placed so tag_sling lands on the official pose: every other bone keeps its model-space transform, so the
     /// vertices need no change and the official offsets fit. Null when there is no tag_sling.
     /// </summary>
-    private static Skeleton? HandRig(IEnumerable<SkeletonBone> source)
+    private static Skeleton? HandRig(IEnumerable<SkeletonBone> source, string handBone = HandBone)
     {
         var bones = source.ToArray();
         if (bones.FirstOrDefault(bone => string.Equals(bone.Name, "tag_sling", StringComparison.OrdinalIgnoreCase)) is not { } sling) return null;
@@ -1871,7 +1990,7 @@ public static partial class QcProjectGenerator
             ? (bone.BaseLocalTranslation, bone.BaseLocalRotation)
             : Mul(World(bone.Parent), (bone.BaseLocalTranslation, bone.BaseLocalRotation));
         var anchor = Mul(World(sling), Inverse(SlingInHand));
-        var hand = new SkeletonBone(HandBone) { BaseLocalTranslation = anchor.P, BaseLocalRotation = anchor.Q };
+        var hand = new SkeletonBone(handBone) { BaseLocalTranslation = anchor.P, BaseLocalRotation = anchor.Q };
         // tag_sling must be the hand's direct child: WorldModelOffsets manipulates it in its parent's frame.
         var slingCopy = new SkeletonBone(sling.Name!) { Parent = hand, BaseLocalTranslation = SlingInHand.P, BaseLocalRotation = SlingInHand.Q };
         var copies = new Dictionary<SkeletonBone, SkeletonBone> { [sling] = slingCopy };
@@ -1891,7 +2010,7 @@ public static partial class QcProjectGenerator
             }
             copies[bone] = copy;
         }
-        var skeleton = new Skeleton(HandBone, [hand, slingCopy, .. copies.Values.Where(copy => copy != slingCopy)]);
+        var skeleton = new Skeleton(handBone, [hand, slingCopy, .. copies.Values.Where(copy => copy != slingCopy)]);
         skeleton.AssignBoneIndices();
         return skeleton;
     }
@@ -2197,8 +2316,14 @@ public static partial class QcProjectGenerator
 
     // Rounds and follower (children of j_mag1/j_mag2) belong to the mag model too: its bullets_offset pose moves them,
     // and a viewmodel copy would bonemerge its rest pose over that, leaving the follower at the bottom of an empty mag.
+    // Animated speedloader parts (j_bullet_loader, j_bullet_top) stay on the viewmodel so their reload curves play.
     private static bool IsSocket(SkeletonBone bone) => bone.Name!.StartsWith("tag_", StringComparison.OrdinalIgnoreCase)
-        || bone.Parent?.Name is { } parent && (string.Equals(parent, "j_mag1", StringComparison.OrdinalIgnoreCase) || string.Equals(parent, "j_mag2", StringComparison.OrdinalIgnoreCase));
+        || bone.Parent?.Name is { } parent
+            && (string.Equals(parent, "j_mag1", StringComparison.OrdinalIgnoreCase) || string.Equals(parent, "j_mag2", StringComparison.OrdinalIgnoreCase))
+            && (bone.Name.StartsWith("j_ammo_", StringComparison.OrdinalIgnoreCase)
+                || bone.Name.Contains("follower", StringComparison.OrdinalIgnoreCase)
+                || bone.Name.Contains("spring", StringComparison.OrdinalIgnoreCase)
+                || bone.Name.Contains("loose_round", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// MW rig legs: j_hip_le/_ri and everything under them (knees, ankles, tag_stowed_thigh) plus the foot IK tags.
@@ -2329,7 +2454,846 @@ public static partial class QcProjectGenerator
     [GeneratedRegex("_LOD\\d+$", RegexOptions.IgnoreCase)] private static partial Regex LodSuffix();
     [GeneratedRegex("_\\d+$")] private static partial Regex VariantSuffix();
     [GeneratedRegex("^[vwc]_")] private static partial Regex ViewWorldPrefix();
-    [GeneratedRegex("^(raise|pullout|drop|putaway|selectsemi|ads_up|ads_down|gl_raise|gl_drop|gl_ads_up|gl_ads_down)")] private static partial Regex StartAlias();
+    private static readonly (string Key, string SourceKey, string Sequence, string[] Suffixes)[] AkimboSlotMap =
+    [
+        ("Idle", "Idle", "idle", ["idle"]),
+        ("Draw", "Draw", "draw", ["draw", "raise", "pullout"]),
+        ("Equip", "Equip", "draw_first", ["draw_first", "raise_first", "pullout_first"]),
+        ("Holster", "Holster", "holster", ["holster", "drop", "putaway"]),
+        ("Akimbo_Reload", "Reload", "reload", ["reload"]),
+        ("Akimbo_Reload_Empty", "Reload_Empty", "reload_empty", ["reload_empty"]),
+        ("Akimbo_Reload_Fast", "Reload_Fast", "reload_fast", ["reload_fast"]),
+        ("Akimbo_Reload_Empty_Fast", "Reload_Empty_Fast", "reload_empty_fast", ["reload_empty_fast"]),
+        ("Fire", "Fire", "fire", ["fire"]),
+        ("Fire_Last", "Fire_Last", "fire_last", ["fire_last"]),
+        ("Inspect", "Inspect", "inspect", ["inspect"]),
+        ("Sprint_In", "Sprint_In", "sprint_in", ["sprint_in", "walk_to_sprint", "jog_to_sprint"]),
+        ("Sprint_Loop", "Sprint_Loop", "sprint_loop", ["sprint_loop"]),
+        ("Sprint_Out", "Sprint_Out", "sprint_out", ["sprint_out", "sprint_to_walk", "sprint_to_jog"]),
+        ("Super_Sprint_In", "Super_Sprint_In", "super_sprint_in", ["super_sprint_in", "walk_to_super_sprint", "jog_to_super_sprint"]),
+        ("Super_Sprint_Loop", "Super_Sprint_Loop", "super_sprint_loop", ["super_sprint_loop"]),
+        ("Super_Sprint_Out", "Super_Sprint_Out", "super_sprint_out", ["super_sprint_out", "super_sprint_to_walk", "super_sprint_to_jog"]),
+        ("Akimbo_Sprint_From_Super", "Sprint_In", "sprint_from_super", ["sprint_from_super", "super_sprint_to_sprint"]),
+        ("Jog_Out", "Jog_Out", "jog_out", ["jog_out", "jog_to_walk"]),
+        ("Jump", "Jump", "jump", ["jump"]),
+        ("Land", "Land", "jump_land", ["jump_land", "land"]),
+        ("Charge", "Charge", "charge", ["charge"]),
+    ];
+
+    private static string? FindAkimboClip(IReadOnlyDictionary<string, string> clips, string side, params string[] suffixes) =>
+        FindAkimboClipPath(clips, null, side, allowCrossSideFallback: true, suffixes);
+
+    private static string? FindAkimboClipPath(
+        IReadOnlyDictionary<string, string> clips,
+        IReadOnlyDictionary<string, string>? locomotion,
+        string side,
+        bool allowCrossSideFallback,
+        params string[] suffixes)
+    {
+        static string? LookupIn(IReadOnlyDictionary<string, string> map, string sideName, string[] names, bool checkSharedPrefixes, bool allowBareSidePrefix = false)
+        {
+            if (checkSharedPrefixes)
+            {
+                foreach (var prefix in new[] { $"akimbo_{sideName}_", "akimbo_", "ak_" })
+                {
+                    foreach (var suffix in names)
+                    {
+                        var key = prefix + suffix;
+                        if (map.TryGetValue(key, out var exact)) return exact;
+                    }
+                }
+            }
+            else
+            {
+                foreach (var suffix in names)
+                {
+                    if (map.TryGetValue($"akimbo_{sideName}_{suffix}", out var exact)) return exact;
+                    // Clips(akimbo_locomotion) strips shared "..._akimbo_" prefix, leaving keys like "r_walk_to_sprint" / "l_sprint_loop".
+                    if (allowBareSidePrefix && map.TryGetValue($"{sideName}_{suffix}", out var sideExact)) return sideExact;
+                }
+            }
+
+            foreach (var suffix in names)
+            {
+                var tail = $"_akimbo_{sideName}_{suffix}";
+                var match = map.Where(kv => kv.Key.EndsWith(tail, StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(kv => kv.Key.Length)
+                    .Select(kv => kv.Value)
+                    .FirstOrDefault();
+                if (match is not null) return match;
+            }
+            return null;
+        }
+
+        var inClips = LookupIn(clips, side, suffixes, checkSharedPrefixes: true);
+        if (inClips is not null) return inClips;
+
+        if (locomotion is { Count: > 0 })
+        {
+            var inLoco = LookupIn(locomotion, side, suffixes, checkSharedPrefixes: false, allowBareSidePrefix: true);
+            if (inLoco is not null) return inLoco;
+        }
+
+        // For left hand action clips (never locomotion), fall back to right hand clip when no dedicated left clip exists.
+        if (allowCrossSideFallback && side == "l")
+            return LookupIn(clips, "r", suffixes, checkSharedPrefixes: false);
+
+        return null;
+    }
+
+    internal static MwBaseAkimboSpec? DetectMwBaseAkimbo(
+        string modelDirectory,
+        string weaponName,
+        IReadOnlyDictionary<string, string> clips,
+        IReadOnlyList<string> sequences,
+        IReadOnlyDictionary<string, string>? locomotion = null)
+    {
+        if (sequences.Contains("reload_loop")) return null;
+        var hasAkimbo = clips.Keys.Any(k =>
+            k.StartsWith("akimbo_", StringComparison.OrdinalIgnoreCase)
+            || k.StartsWith("ak_", StringComparison.OrdinalIgnoreCase));
+        if (!hasAkimbo) return null;
+
+        var anims = new Dictionary<string, (string SourceKey, string[] Sequences, int Frames, float Fps, int? MagFrame)>(StringComparer.Ordinal);
+        foreach (var (key, sourceKey, seqName, suffixes) in AkimboSlotMap)
+        {
+            var isLoco = key is "Sprint_In" or "Sprint_Loop" or "Sprint_Out"
+                or "Super_Sprint_In" or "Super_Sprint_Loop" or "Super_Sprint_Out"
+                or "Akimbo_Sprint_From_Super" or "Jog_Out";
+            var matchedPath = FindAkimboClipPath(clips, isLoco ? locomotion : null, "r", allowCrossSideFallback: !isLoco, suffixes)
+                ?? FindAkimboClipPath(clips, isLoco ? locomotion : null, "l", allowCrossSideFallback: !isLoco, suffixes);
+            if (matchedPath is null) continue;
+            var anim = CastReader.Load(matchedPath).RootNodes.SelectMany(DescendantsAndSelf).OfType<AnimationNode>().FirstOrDefault();
+            var fps = anim is { Framerate: > 0 } ? anim.Framerate : Fps;
+            var frames = anim is not null ? Math.Max(1, anim.Curves.Select(c => c.KeyFrameBuffer is { } kb ? Frames(kb).Count() : 0).DefaultIfEmpty(30).Max()) : 30;
+            int? magFrame = key.Contains("Reload", StringComparison.Ordinal) ? MagSeatFrame(matchedPath) : null;
+            anims[key] = (sourceKey, [seqName], frames, fps, magFrame);
+        }
+        if (anims.TryGetValue("Akimbo_Reload", out var akRel) && !anims.ContainsKey("Akimbo_Reload_Empty"))
+            anims["Akimbo_Reload_Empty"] = akRel with { SourceKey = "Reload_Empty" };
+        if (anims.TryGetValue("Akimbo_Reload_Fast", out var akRelFast) && !anims.ContainsKey("Akimbo_Reload_Empty_Fast"))
+            anims["Akimbo_Reload_Empty_Fast"] = akRelFast with { SourceKey = "Reload_Empty_Fast" };
+
+        return new MwBaseAkimboSpec(
+            RightViewModel: $"models/{modelDirectory}v_{weaponName}_akimbo_r.mdl",
+            LeftViewModel: $"models/{modelDirectory}v_{weaponName}_akimbo_l.mdl",
+            LeftWorldModel: $"models/{modelDirectory}w_{weaponName}_akimbo_l.mdl",
+            AdditiveSequence: "akimbo_additive_v3",
+            NeutralSprint: true,
+            StableLocomotion: true,
+            Animations: anims.Count > 0 ? anims : null);
+    }
+
+    internal static bool IsAdditiveClip(string file)
+    {
+        var anim = CastReader.Load(file).RootNodes.SelectMany(DescendantsAndSelf).OfType<AnimationNode>().FirstOrDefault();
+        if (anim is null) return false;
+
+        var curves = anim.Children.OfType<CurveNode>().ToArray();
+        var rqCurves = curves.Where(curve => string.Equals(curve.KeyPropertyName, "rq", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (rqCurves.Length > 0 && rqCurves.All(curve =>
+            string.Equals(curve.Mode, "additive", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(curve.Mode, "relative", StringComparison.OrdinalIgnoreCase)))
+            return true;
+
+        var hasViewTrans = curves.Any(curve =>
+            string.Equals(curve.NodeName, "tag_view", StringComparison.OrdinalIgnoreCase)
+            && curve.KeyPropertyName is "tx" or "ty" or "tz");
+        if (hasViewTrans) return false;
+
+        var armBones = new[] { "j_shoulder_ri", "j_shoulder_le", "j_elbow_ri", "j_elbow_le" };
+        var armRq = rqCurves
+            .Where(curve => armBones.Contains(curve.NodeName, StringComparer.OrdinalIgnoreCase)
+                && curve.KeyValueBuffer is CastArrayProperty<Vector4> { Values.Count: > 0 })
+            .ToArray();
+        if (armRq.Length == 0) return false;
+
+        // cos(15° / 2) = cos(7.5°) ≈ 0.9914449f
+        const float IdentityCosHalfAngle = 0.9914449f;
+        static bool IsNearIdentity(Vector4 raw)
+        {
+            var q = Quaternion.Normalize(ToQuaternion(raw));
+            return MathF.Abs(q.W) > IdentityCosHalfAngle;
+        }
+
+        var firstNearIdentity = armRq.All(curve => IsNearIdentity(((CastArrayProperty<Vector4>)curve.KeyValueBuffer!).Values[0]));
+        var lastNearIdentity = armRq.All(curve => IsNearIdentity(((CastArrayProperty<Vector4>)curve.KeyValueBuffer!).Values[^1]));
+        return firstNearIdentity || lastNearIdentity;
+    }
+
+    private static void ParkUnusedAkimboArm(string idleSmdPath, string targetSmdPath, string unusedClavicleBone)
+    {
+        static (Dictionary<int, string> IdlePose, HashSet<int> UnusedIndices) ReadIdleUnused(string path, string rootBone)
+        {
+            var lines = File.ReadAllLines(path);
+            var names = new Dictionary<int, string>();
+            var parents = new Dictionary<int, int>();
+            var idlePose = new Dictionary<int, string>();
+            string? mode = null;
+            var inFrame0 = false;
+            foreach (var line in lines)
+            {
+                var trimmed = line.Trim();
+                if (trimmed == "nodes") { mode = "nodes"; continue; }
+                if (trimmed == "skeleton") { mode = "skeleton"; continue; }
+                if (trimmed == "end")
+                {
+                    if (mode == "skeleton") break;
+                    mode = null;
+                    continue;
+                }
+                if (mode == "nodes")
+                {
+                    var quoted = line.Split('"');
+                    if (quoted.Length >= 3)
+                    {
+                        var idx = int.Parse(quoted[0].Trim(), CultureInfo.InvariantCulture);
+                        names[idx] = quoted[1];
+                        parents[idx] = int.Parse(quoted[2].Trim(), CultureInfo.InvariantCulture);
+                    }
+                }
+                else if (mode == "skeleton")
+                {
+                    if (trimmed.StartsWith("time ", StringComparison.Ordinal))
+                    {
+                        if (inFrame0) break;
+                        inFrame0 = trimmed == "time 0";
+                        continue;
+                    }
+                    if (inFrame0 && trimmed.Length > 0)
+                    {
+                        var sp = trimmed.IndexOf(' ');
+                        if (sp > 0 && int.TryParse(trimmed[..sp], NumberStyles.Integer, CultureInfo.InvariantCulture, out var idx))
+                            idlePose[idx] = line;
+                    }
+                }
+            }
+
+            var unused = new HashSet<int>();
+            foreach (var (idx, _) in names)
+            {
+                for (var cur = idx; cur >= 0; cur = parents.TryGetValue(cur, out var p) ? p : -1)
+                {
+                    if (names.TryGetValue(cur, out var n) && string.Equals(n, rootBone, StringComparison.OrdinalIgnoreCase))
+                    {
+                        unused.Add(idx);
+                        break;
+                    }
+                }
+            }
+            return (idlePose, unused);
+        }
+
+        var (idlePose, unusedIndices) = ReadIdleUnused(idleSmdPath, unusedClavicleBone);
+        if (unusedIndices.Count == 0) return;
+
+        var targetLines = File.ReadAllLines(targetSmdPath);
+        var inSkeleton = false;
+        var outLines = new List<string>(targetLines.Length);
+        foreach (var line in targetLines)
+        {
+            var trimmed = line.Trim();
+            if (trimmed == "skeleton") { inSkeleton = true; outLines.Add(line); continue; }
+            if (inSkeleton && trimmed == "end") { inSkeleton = false; outLines.Add(line); continue; }
+            if (inSkeleton && !trimmed.StartsWith("time ", StringComparison.Ordinal) && trimmed.Length > 0)
+            {
+                var sp = trimmed.IndexOf(' ');
+                if (sp > 0 && int.TryParse(trimmed[..sp], NumberStyles.Integer, CultureInfo.InvariantCulture, out var idx)
+                    && unusedIndices.Contains(idx) && idlePose.TryGetValue(idx, out var parkedLine))
+                {
+                    outLines.Add(parkedLine);
+                    continue;
+                }
+            }
+            outLines.Add(line);
+        }
+        File.WriteAllLines(targetSmdPath, outLines);
+    }
+
+    private static List<string> WriteMwBaseAkimboModels(
+        string output,
+        string modelDirectory,
+        string weaponName,
+        string materials,
+        string common,
+        string receiver,
+        SkeletonMergePlan plan,
+        IReadOnlyList<SkeletonBone> worldBones,
+        IReadOnlyList<string> worldKeep,
+        Dictionary<string, string> clips,
+        Dictionary<string, string> locomotion,
+        string singleIdle,
+        IReadOnlyList<string> layers,
+        bool separate,
+        bool flattenSingle,
+        bool isRevolver,
+        MwBaseAkimboSpec initialSpec,
+        out MwBaseAkimboSpec updatedSpec,
+        out IReadOnlyList<string> sequenceBodies)
+    {
+        var emittedQcs = new List<string>();
+        var collectedBodies = new List<string>();
+        var compiledAnims = new Dictionary<string, (string SourceKey, string[] Sequences, int Frames, float Fps, int? MagFrame)>(StringComparer.Ordinal);
+
+        var akimboLocoLoopLayers = new (string Layer, string Source, string? LuaKey)[]
+        {
+            ("walk_loop", "walk_loop", null),
+            ("jog_loop", "jog_loop", null),
+            ("sprint_loop", "sprint_loop", "Sprint_Loop"),
+            ("super_sprint_loop", "super_sprint_loop", "Super_Sprint_Loop"),
+            ("freefall_loop", "freefall_loop", null),
+        };
+        var akimboLocoOffsetLayers = new (string Layer, string Source)[]
+        {
+            ("jog_offset", "jog_offset_additive"),
+            ("sprint_offset", "sprint_offset_additive"),
+            ("super_sprint_offset", "super_sprint_offset_additive"),
+        };
+        var akimboTransitions = new (string Key, string SourceKey, string SeqName, string[] Suffixes, bool SubtractEnd, string? LoopLayer)[]
+        {
+            ("Sprint_In", "Sprint_In", "sprint_in", ["sprint_in", "walk_to_sprint", "jog_to_sprint"], false, "sprint_loop"),
+            ("Sprint_Out", "Sprint_Out", "sprint_out", ["sprint_out", "sprint_to_walk", "sprint_to_jog"], true, null),
+            ("Super_Sprint_In", "Super_Sprint_In", "super_sprint_in", ["super_sprint_in", "walk_to_super_sprint", "jog_to_super_sprint"], false, "super_sprint_loop"),
+            ("Super_Sprint_Out", "Super_Sprint_Out", "super_sprint_out", ["super_sprint_out", "super_sprint_to_walk", "super_sprint_to_jog"], true, null),
+            ("Akimbo_Sprint_From_Super", "Sprint_In", "sprint_from_super", ["sprint_from_super", "super_sprint_to_sprint"], false, "sprint_loop"),
+            ("Jog_Out", "Jog_Out", "jog_out", ["jog_out", "jog_to_walk"], true, null),
+        };
+        var locoHandledKeys = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "Sprint_In", "Sprint_Loop", "Sprint_Out",
+            "Super_Sprint_In", "Super_Sprint_Loop", "Super_Sprint_Out",
+            "Akimbo_Sprint_From_Super", "Jog_Out",
+        };
+
+        string BakeSide(string side)
+        {
+            var animDir = Path.Combine(output, "anims", $"akimbo_{side}");
+            Directory.CreateDirectory(animDir);
+            var unusedClavicle = side == "r" ? "j_clavicle_le" : "j_clavicle_ri";
+
+            var idlePath = FindAkimboClipPath(clips, null, side, allowCrossSideFallback: true, "idle");
+            var idleSource = idlePath ?? singleIdle;
+            var idleSmdRel = $"anims/akimbo_{side}/idle.smd";
+            var idleSmdPath = Path.Combine(output, idleSmdRel);
+            var idleFrames = Bake(plan, idleSource, idleSmdPath, basePose: singleIdle, leftIk: false, rightIk: false);
+
+            // Helper: write a held-idle SMD repeating frame 0 of Akimbo idle for `frameCount` frames.
+            string HeldAkimboIdle(string fileName, int frameCount)
+            {
+                var rel = $"anims/akimbo_{side}/{fileName}";
+                var full = Path.Combine(output, rel);
+                var lines = File.ReadAllLines(idleSmdPath);
+                var header = new List<string>();
+                var frame0 = new List<string>();
+                var inSkel = false;
+                var inTime0 = false;
+                foreach (var line in lines)
+                {
+                    var trimmed = line.Trim();
+                    if (!inSkel)
+                    {
+                        header.Add(line);
+                        if (trimmed == "skeleton") inSkel = true;
+                        continue;
+                    }
+                    if (trimmed == "end") break;
+                    if (trimmed.StartsWith("time ", StringComparison.Ordinal))
+                    {
+                        if (inTime0) break;
+                        inTime0 = trimmed == "time 0";
+                        continue;
+                    }
+                    if (inTime0) frame0.Add(line);
+                }
+                var sb = new StringBuilder();
+                foreach (var h in header) sb.AppendLine(h);
+                var count = Math.Max(1, frameCount);
+                for (var t = 0; t < count; t++)
+                {
+                    sb.AppendLine($"time {t}");
+                    foreach (var row in frame0) sb.AppendLine(row);
+                }
+                sb.AppendLine("end");
+                File.WriteAllText(full, sb.ToString());
+                return rel;
+            }
+
+            int BakeAkimboMotion(string clipPath, string outSmdPath)
+            {
+                var frames = IsAdditiveClip(clipPath)
+                    ? Bake(plan, idleSource, outSmdPath, [new AnimationLayerSpec(clipPath, AnimationLayerKind.Additive)], leftIk: false, rightIk: false)
+                    : Bake(plan, clipPath, outSmdPath, basePose: idleSource, leftIk: false, rightIk: false);
+                ParkUnusedAkimboArm(idleSmdPath, outSmdPath, unusedClavicle);
+                return frames;
+            }
+
+            // 1. Pre-bake locomotion delta layers & transitions
+            var animDecls = new StringBuilder();
+            var layerSeqs = new StringBuilder();
+            var builtLayers = new List<string>();
+            var hasAnyLoco = false;
+
+            foreach (var (layer, source, luaKey) in akimboLocoLoopLayers)
+            {
+                var clipPath = FindAkimboClipPath(clips, locomotion, side, allowCrossSideFallback: false, source);
+                if (clipPath is null) continue;
+                if (!hasAnyLoco)
+                {
+                    animDecls.AppendLine($"$animation a_ak_idle_ref \"{idleSmdRel}\"\n");
+                    hasAnyLoco = true;
+                }
+                var smdRel = $"anims/akimbo_{side}/{layer}.smd";
+                var frames = BakeAkimboMotion(clipPath, Path.Combine(output, smdRel));
+                var heldRel = HeldAkimboIdle($"held_{layer}.smd", frames);
+                animDecls.AppendLine($"$animation a_ak_{layer}_ref \"{smdRel}\"");
+                animDecls.AppendLine($"$animation a_ak_{layer}_zero \"{heldRel}\" fps 30 subtract a_ak_idle_ref 0");
+                animDecls.AppendLine($"$animation a_ak_{layer} \"{smdRel}\" fps 30 subtract a_ak_{layer}_ref 0\n");
+
+                layerSeqs.AppendLine($"$sequence \"{layer}\" {{");
+                layerSeqs.AppendLine($"\ta_ak_{layer}_zero");
+                layerSeqs.AppendLine($"\ta_ak_{layer}");
+                layerSeqs.AppendLine("\tblendwidth 2");
+                layerSeqs.AppendLine($"\tblend {layer} 0 1");
+                layerSeqs.AppendLine("\tdelta");
+                layerSeqs.AppendLine("\trealtime");
+                layerSeqs.AppendLine("}\n");
+
+                builtLayers.Add(layer);
+                if (side == "r" && luaKey is not null)
+                    compiledAnims[luaKey] = (luaKey, [layer], frames, Fps, null);
+            }
+
+            foreach (var (layer, source) in akimboLocoOffsetLayers)
+            {
+                var clipPath = FindAkimboClipPath(clips, locomotion, side, allowCrossSideFallback: false, source);
+                if (clipPath is null || !IsAdditiveClip(clipPath)) continue;
+                if (!hasAnyLoco)
+                {
+                    animDecls.AppendLine($"$animation a_ak_idle_ref \"{idleSmdRel}\"\n");
+                    hasAnyLoco = true;
+                }
+                var smdRel = $"anims/akimbo_{side}/{layer}.smd";
+                BakeAkimboMotion(clipPath, Path.Combine(output, smdRel));
+                animDecls.AppendLine($"$animation a_ak_{layer}_zero \"{idleSmdRel}\" subtract a_ak_idle_ref 0");
+                animDecls.AppendLine($"$animation a_ak_{layer} \"{smdRel}\" subtract a_ak_idle_ref 0\n");
+
+                layerSeqs.AppendLine($"$sequence \"{layer}\" {{");
+                layerSeqs.AppendLine($"\ta_ak_{layer}_zero");
+                layerSeqs.AppendLine($"\ta_ak_{layer}");
+                layerSeqs.AppendLine("\tblendwidth 2");
+                layerSeqs.AppendLine($"\tblend {layer} 0 1");
+                layerSeqs.AppendLine("\tdelta");
+                layerSeqs.AppendLine("\trealtime");
+                layerSeqs.AppendLine("}\n");
+
+                builtLayers.Add(layer);
+            }
+
+            var transitionSeqs = new StringBuilder();
+            bool hasSprintIn = false;
+            bool hasSprintOut = false;
+            string? hold2fRel = null;
+
+            foreach (var (key, sourceKey, seqName, suffixes, subtractEnd, loopLayer) in akimboTransitions)
+            {
+                var clipPath = FindAkimboClipPath(clips, locomotion, side, allowCrossSideFallback: false, suffixes);
+                if (clipPath is null) continue;
+                if (!hasAnyLoco)
+                {
+                    animDecls.AppendLine($"$animation a_ak_idle_ref \"{idleSmdRel}\"\n");
+                    hasAnyLoco = true;
+                }
+                if (seqName == "sprint_in") hasSprintIn = true;
+                if (seqName == "sprint_out") hasSprintOut = true;
+
+                var smdRel = $"anims/akimbo_{side}/{seqName}.smd";
+                var isAdditive = IsAdditiveClip(clipPath);
+                var frames = BakeAkimboMotion(clipPath, Path.Combine(output, smdRel));
+                hold2fRel ??= HeldAkimboIdle("hold_2f.smd", 2);
+                var heldFps = Fps / Math.Max(1, frames - 1);
+
+                var subtractTarget = seqName == "sprint_from_super" && isAdditive
+                    ? "a_ak_idle_ref 0"
+                    : $"a_ak_{seqName}_ref {(subtractEnd ? frames - 1 : 0)}";
+                if (!subtractTarget.StartsWith("a_ak_idle_ref", StringComparison.Ordinal))
+                    animDecls.AppendLine($"$animation a_ak_{seqName}_ref \"{smdRel}\"");
+
+                transitionSeqs.AppendLine($"$sequence \"ak_{seqName}_delta\" {{");
+                transitionSeqs.AppendLine($"\t\"{smdRel}\"");
+                transitionSeqs.AppendLine($"\tsubtract {subtractTarget}");
+                transitionSeqs.AppendLine("\tdelta");
+                transitionSeqs.AppendLine($"\tfps {Number(Fps)}");
+                transitionSeqs.AppendLine("}\n");
+
+                transitionSeqs.AppendLine($"$sequence \"{seqName}\" {{");
+                transitionSeqs.AppendLine($"\t\"{hold2fRel}\"");
+                transitionSeqs.AppendLine($"\tfps {Number(heldFps)}");
+                transitionSeqs.AppendLine($"\taddlayer \"ak_{seqName}_delta\"");
+                if (loopLayer is not null && builtLayers.Contains(loopLayer))
+                    transitionSeqs.AppendLine($"\taddlayer \"{loopLayer}\"");
+                transitionSeqs.AppendLine("\tfadein 0.2");
+                transitionSeqs.AppendLine("\tfadeout 0.2");
+                transitionSeqs.AppendLine("}\n");
+
+                if (side == "r")
+                    compiledAnims[key] = (sourceKey, [seqName], frames, Fps, null);
+            }
+
+            // 2. Assemble QC: $animation declarations first, then $sequence "idle" as index 0, then action/layer/transition sequences
+            var seqText = new StringBuilder($"// MW Base Akimbo ({side}) sequences\n\n");
+            if (animDecls.Length > 0) seqText.Append(animDecls);
+
+            seqText.AppendLine("$sequence \"idle\" {");
+            seqText.AppendLine($"\t\"{idleSmdRel}\"");
+            foreach (var layer in builtLayers)
+                seqText.AppendLine($"\taddlayer \"{layer}\"");
+            seqText.AppendLine($"\tfps {Number(Fps)}");
+            seqText.AppendLine("\tloop");
+            seqText.AppendLine("}\n");
+
+            if (side == "r")
+                compiledAnims["Idle"] = ("Idle", ["idle"], idleFrames, Fps, null);
+
+            foreach (var (key, sourceKey, seqName, suffixes) in AkimboSlotMap)
+            {
+                if (seqName == "idle" || locoHandledKeys.Contains(key)) continue;
+                var clipPath = FindAkimboClipPath(clips, null, side, allowCrossSideFallback: true, suffixes);
+                if (clipPath is null) continue;
+                var smdRel = $"anims/akimbo_{side}/{seqName}.smd";
+                var smdPath = Path.Combine(output, smdRel);
+                var frames = Bake(plan, clipPath, smdPath, basePose: idleSource, leftIk: false, rightIk: false);
+                ParkUnusedAkimboArm(idleSmdPath, smdPath, unusedClavicle);
+                var eventLines = Events(clipPath, seqName, emitShellEject: !isRevolver).ToArray();
+                int? magFrame = key.Contains("Reload", StringComparison.Ordinal) ? MagSeatFrame(clipPath) : null;
+                var bodyLines = string.Join('\n', eventLines);
+                if (bodyLines.Length > 0) collectedBodies.Add(bodyLines);
+
+                seqText.AppendLine($"$sequence \"{seqName}\" {{");
+                seqText.AppendLine($"\t\"{smdRel}\"");
+                foreach (var ev in eventLines) seqText.AppendLine("\t" + ev);
+                if (seqName == "inspect")
+                {
+                    foreach (var layer in new[] { "jog_offset", "walk_loop", "jog_loop", "freefall_loop" })
+                        if (builtLayers.Contains(layer))
+                            seqText.AppendLine($"\taddlayer \"{layer}\"");
+                }
+                seqText.AppendLine($"\tfps {Number(Fps)}");
+                seqText.AppendLine(seqName.EndsWith("_loop", StringComparison.Ordinal) ? "\tloop" : "\tsnap");
+                seqText.AppendLine("}\n");
+
+                if (side == "r")
+                    compiledAnims[key] = (sourceKey, [seqName], frames, Fps, magFrame);
+            }
+
+            // Blueprint custom inspect sequences (e.g. inspect_v101, inspect_v101_xmaglrg) with synced fx_playfxontag 9001 events.
+            var hasWeaponFocus = plan.Skeleton.Bones.Any(b => string.Equals(b.Name, "tag_weapon_focus", StringComparison.OrdinalIgnoreCase));
+            var bpInspectPrefix = $"akimbo_{side}_";
+            var bpInspectSuffixes = clips.Keys
+                .Where(k => k.StartsWith(bpInspectPrefix + "inspect_v", StringComparison.OrdinalIgnoreCase))
+                .Select(k => k[bpInspectPrefix.Length..].ToLowerInvariant())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            foreach (var seqName in bpInspectSuffixes)
+            {
+                var clipPath = FindAkimboClipPath(clips, null, side, allowCrossSideFallback: true, seqName);
+                if (clipPath is null) continue;
+                var smdRel = $"anims/akimbo_{side}/{seqName}.smd";
+                var smdPath = Path.Combine(output, smdRel);
+                var frames = Bake(plan, clipPath, smdPath, basePose: idleSource, leftIk: false, rightIk: false);
+                ParkUnusedAkimboArm(idleSmdPath, smdPath, unusedClavicle);
+                var eventLines = Events(clipPath, seqName, emitShellEject: !isRevolver, hasWeaponFocus: hasWeaponFocus).ToArray();
+                var bodyLines = string.Join('\n', eventLines);
+                if (bodyLines.Length > 0) collectedBodies.Add(bodyLines);
+
+                seqText.AppendLine($"$sequence \"{seqName}\" {{");
+                seqText.AppendLine($"\t\"{smdRel}\"");
+                foreach (var ev in eventLines) seqText.AppendLine("\t" + ev);
+                foreach (var layer in new[] { "jog_offset", "walk_loop", "jog_loop", "freefall_loop" })
+                    if (builtLayers.Contains(layer))
+                        seqText.AppendLine($"\taddlayer \"{layer}\"");
+                seqText.AppendLine($"\tfps {Number(Fps)}");
+                seqText.AppendLine("\tsnap");
+                seqText.AppendLine("}\n");
+
+                if (side == "r")
+                    compiledAnims[MwBaseLua.BlueprintInspectLuaKey(seqName)] = ("Inspect", [seqName], frames, Fps, null);
+            }
+
+            // Optional melee_miss_01..03 / melee_hit_01..03
+            foreach (var (luaKey, srcKey, stem) in new[] { ("Melee", "Melee", "melee_miss"), ("Melee_Hit", "Melee_Hit", "melee_hit") })
+            {
+                var foundSeqs = new List<string>();
+                int meleeFrames = 1;
+                foreach (var idx in new[] { "01", "02", "03" })
+                {
+                    var clipPath = FindAkimboClipPath(clips, null, side, allowCrossSideFallback: true, $"{stem}_{idx}");
+                    if (clipPath is null) continue;
+                    var seqName = $"{stem}_{idx}";
+                    var smdRel = $"anims/akimbo_{side}/{seqName}.smd";
+                    var smdPath = Path.Combine(output, smdRel);
+                    meleeFrames = Bake(plan, clipPath, smdPath, basePose: idleSource, leftIk: false, rightIk: false);
+                    ParkUnusedAkimboArm(idleSmdPath, smdPath, unusedClavicle);
+                    seqText.AppendLine($"$sequence \"{seqName}\" {{");
+                    seqText.AppendLine($"\t\"{smdRel}\"");
+                    seqText.AppendLine($"\tfps {Number(Fps)}");
+                    seqText.AppendLine("\tsnap");
+                    seqText.AppendLine("}\n");
+                    foundSeqs.Add(seqName);
+                }
+                if (side == "r" && foundSeqs.Count > 0)
+                    compiledAnims[luaKey] = (srcKey, [.. foundSeqs], meleeFrames, Fps, null);
+            }
+
+            if (layerSeqs.Length > 0) seqText.Append(layerSeqs);
+            if (transitionSeqs.Length > 0) seqText.Append(transitionSeqs);
+
+            // MWBase Akimbo marker sequence: only emit when the side has authentic Akimbo sprint_in/sprint_out clips.
+            // Without it, UsesAkimboNeutralSprint() stays true so MWBase uses neutral sprint instead of single-wield deltas.
+            if (hasSprintIn && hasSprintOut)
+            {
+                seqText.AppendLine("$sequence \"akimbo_additive_v3\" {");
+                seqText.AppendLine($"\t\"{idleSmdRel}\"");
+                seqText.AppendLine("\thidden");
+                seqText.AppendLine("\tfps 30");
+                seqText.AppendLine("}\n");
+            }
+
+            var animQcRel = $"animations_akimbo_{side}.qc";
+            File.WriteAllText(Path.Combine(output, animQcRel), seqText.ToString());
+
+            var vmQcPath = Path.Combine(output, $"weapon_akimbo_{side}.qc");
+            if (separate)
+            {
+                File.WriteAllText(vmQcPath, $$"""
+                    // Generated by Alchemy Stars. MW Base Akimbo ({{side}}) viewmodel.
+                    $illumposition 0 0 0
+                    $origin 0 0 0 -90
+
+                    $modelname "{{modelDirectory}}v_{{weaponName}}_akimbo_{{side}}.mdl"
+
+                    // Meshes
+                    $include "meshes.qc"
+
+                    // C Hands Bones
+                    $include "bones_chands.qci"
+
+                    // MW Rig Bones
+                    $include "bones_mwrig.qci"
+
+                    // Weapon Bones
+                    $include "bones_weapon.qc"
+
+                    // Attachments
+                    $include "attachments.qc"
+
+                    $surfaceprop "weapon"
+                    $contents "solid"
+                    $mostlyopaque
+
+                    // Materials
+                    $cdmaterials "{{materials}}"
+
+                    // IK
+                    $ikchain rhand "j_wrist_ri" knee 0.707 0.707 0
+                    $ikchain lhand "j_wrist_le" knee 0.707 0.707 0
+
+                    // Animations
+                    $include "{{animQcRel}}"
+                    """);
+            }
+            else
+            {
+                var sb = new StringBuilder($"// Generated by Alchemy Stars. MW Base Akimbo ({side}) viewmodel.\n");
+                sb.AppendLine($"$modelname \"{modelDirectory}v_{weaponName}_akimbo_{side}.mdl\"");
+                sb.AppendLine("$origin 0 0 0 -90");
+                sb.AppendLine("$include \"meshes.qc\"\n$include \"bones.qci\"\n$include \"bones_chands.qci\"\n$include \"attachments.qc\"");
+                sb.Append(common);
+                sb.AppendLine("$ikchain rhand \"j_wrist_ri\" knee 0.707 0.707 0");
+                sb.AppendLine("$ikchain lhand \"j_wrist_le\" knee 0.707 0.707 0");
+                sb.AppendLine($"$include \"{animQcRel}\"");
+                File.WriteAllText(vmQcPath, sb.ToString());
+            }
+
+            if (flattenSingle)
+            {
+                var flat = Flatten(output, vmQcPath, Path.Combine(output, $"v_{weaponName}_akimbo_{side}.qc"));
+                File.Delete(vmQcPath);
+                File.Delete(Path.Combine(output, animQcRel));
+                return flat;
+            }
+            return vmQcPath;
+        }
+
+        emittedQcs.Add(BakeSide("r"));
+        emittedQcs.Add(BakeSide("l"));
+
+        // Official MWBase cl_akimbo_worldmodel.lua requires ValveBiped.Bip01_L_Hand on w_*_akimbo_l.mdl.
+        static void RewriteWorldSmdToLeftHand(string srcSmd, string dstSmd)
+        {
+            var lines = File.ReadAllLines(srcSmd);
+            var inNodes = false;
+            for (var i = 0; i < lines.Length; i++)
+            {
+                var trimmed = lines[i].Trim();
+                if (trimmed == "nodes") { inNodes = true; continue; }
+                if (inNodes && trimmed == "end") break;
+                if (inNodes && lines[i].Contains($"\"{HandBone}\"", StringComparison.Ordinal))
+                    lines[i] = lines[i].Replace($"\"{HandBone}\"", $"\"{LeftHandBone}\"", StringComparison.Ordinal);
+            }
+            File.WriteAllLines(dstSmd, lines);
+        }
+
+        var wmMeshesSrc = File.ReadAllText(Path.Combine(output, "meshes_worldmodel.qc"));
+        var wmMeshesLeft = Regex.Replace(wmMeshesSrc, @"""(meshes/w_[^""]+)\.smd""", match =>
+        {
+            var origRel = match.Groups[1].Value + ".smd";
+            var leftRel = match.Groups[1].Value + "_akimbo_l.smd";
+            var origFull = Path.Combine(output, origRel.Replace('/', Path.DirectorySeparatorChar));
+            var leftFull = Path.Combine(output, leftRel.Replace('/', Path.DirectorySeparatorChar));
+            if (File.Exists(origFull))
+                RewriteWorldSmdToLeftHand(origFull, leftFull);
+            return $"\"{leftRel}\"";
+        });
+        var wmMeshesLeftQc = Path.Combine(output, "meshes_worldmodel_akimbo_l.qc");
+        File.WriteAllText(wmMeshesLeftQc, wmMeshesLeft);
+
+        var wmBonesLeftQc = Path.Combine(output, "bones_weapon_worldmodel_akimbo_l.qc");
+        var leftHandRig = HandRig(worldBones, LeftHandBone);
+        if (leftHandRig is not null)
+        {
+            File.WriteAllText(wmBonesLeftQc, DefineBones(leftHandRig, null) + "\n// Bonemerge targets\n" + Bonemerges(leftHandRig.Bones.Select(bone => bone.Name!)));
+        }
+        else
+        {
+            var leftTargets = worldKeep.Prepend(LeftHandBone).Distinct(StringComparer.OrdinalIgnoreCase);
+            File.WriteAllText(wmBonesLeftQc, DefineBones(worldBones, LeftHandBone) + "\n// Bonemerge targets\n" + Bonemerges(leftTargets));
+        }
+
+        var wmAttLeftQc = Path.Combine(output, "attachments_worldmodel_akimbo_l.qc");
+        var wmAttSrc = File.ReadAllText(Path.Combine(output, "attachments_worldmodel.qc"));
+        if (!wmAttSrc.Contains($"\"{LeftHandBone}\"", StringComparison.Ordinal))
+            wmAttSrc = wmAttSrc.TrimEnd() + $"\n$attachment \"right_hand\" \"{LeftHandBone}\" 0 0 0 rotate 0 0 0\n";
+        File.WriteAllText(wmAttLeftQc, wmAttSrc);
+
+        var wmLeftReceiverSmd = $"meshes/w_{receiver}_akimbo_l.smd";
+        if (!File.Exists(Path.Combine(output, wmLeftReceiverSmd.Replace('/', Path.DirectorySeparatorChar))))
+            RewriteWorldSmdToLeftHand(Path.Combine(output, "meshes", $"w_{receiver}.smd"), Path.Combine(output, "meshes", $"w_{receiver}_akimbo_l.smd"));
+
+        var wmAkPath = Path.Combine(output, "weapon_worldmodel_akimbo_l.qc");
+        if (separate)
+        {
+            File.WriteAllText(wmAkPath, $$"""
+                // Generated by Alchemy Stars. MW Base Akimbo left-hand worldmodel.
+                $illumposition 0 0 0
+
+                $modelname "{{modelDirectory}}w_{{weaponName}}_akimbo_l.mdl"
+
+                // Meshes
+                $include "meshes_worldmodel_akimbo_l.qc"
+
+                // Weapon Bones
+                $include "bones_weapon_worldmodel_akimbo_l.qc"
+
+                // Attachments
+                $include "attachments_worldmodel_akimbo_l.qc"
+
+                $surfaceprop "weapon"
+                $contents "solid"
+                $mostlyopaque
+
+                // Materials
+                $cdmaterials "{{materials}}"
+
+                // Sequences
+                $sequence "idle" {
+                    "{{wmLeftReceiverSmd}}"
+                    fps 30
+                }
+
+                // Collision
+                $collisionmodel "{{wmLeftReceiverSmd}}" {
+                    $mass 5
+                }
+                """);
+        }
+        else
+        {
+            var sb = new StringBuilder("// Generated by Alchemy Stars. MW Base Akimbo left-hand worldmodel.\n");
+            sb.AppendLine($"$modelname \"{modelDirectory}w_{weaponName}_akimbo_l.mdl\"");
+            sb.AppendLine("$include \"meshes_worldmodel_akimbo_l.qc\"\n$include \"bones_weapon_worldmodel_akimbo_l.qc\"\n$include \"attachments_worldmodel_akimbo_l.qc\"");
+            sb.Append(common);
+            sb.AppendLine($"$sequence \"idle\" \"{wmLeftReceiverSmd}\" fps 30");
+            sb.AppendLine($"$collisionmodel \"{wmLeftReceiverSmd}\" {{\n\t$mass 5\n}}");
+            File.WriteAllText(wmAkPath, sb.ToString());
+        }
+
+        if (flattenSingle)
+        {
+            var flatWm = Flatten(output, wmAkPath, Path.Combine(output, $"w_{weaponName}_akimbo_l.qc"));
+            File.Delete(wmAkPath);
+            File.Delete(wmMeshesLeftQc);
+            File.Delete(wmBonesLeftQc);
+            File.Delete(wmAttLeftQc);
+            emittedQcs.Add(flatWm);
+        }
+        else
+        {
+            emittedQcs.Add(wmAkPath);
+        }
+
+        if (compiledAnims.TryGetValue("Akimbo_Reload", out var compRel) && !compiledAnims.ContainsKey("Akimbo_Reload_Empty"))
+            compiledAnims["Akimbo_Reload_Empty"] = compRel with { SourceKey = "Reload_Empty" };
+        if (compiledAnims.TryGetValue("Akimbo_Reload_Fast", out var compRelFast) && !compiledAnims.ContainsKey("Akimbo_Reload_Empty_Fast"))
+            compiledAnims["Akimbo_Reload_Empty_Fast"] = compRelFast with { SourceKey = "Reload_Empty_Fast" };
+
+        updatedSpec = initialSpec with { Animations = compiledAnims.Count > 0 ? compiledAnims : initialSpec.Animations };
+        sequenceBodies = collectedBodies;
+        return emittedQcs;
+    }
+
+    private static void AliasNumberedRevolverReloads(Dictionary<string, string> clips)
+    {
+        if (clips.ContainsKey("reload")) return;
+        int bestN = -1;
+        string? bestKey = null;
+        foreach (var key in clips.Keys)
+        {
+            var m = NumberedReload().Match(key);
+            if (!m.Success) continue;
+            if (int.TryParse(m.Groups[1].Value, out var n) && n > bestN)
+            {
+                bestN = n;
+                bestKey = key;
+            }
+        }
+        if (bestKey is null) return;
+        clips["reload"] = clips[bestKey];
+        if (!clips.ContainsKey("reload_empty"))
+            clips["reload_empty"] = clips[bestKey];
+        if (clips.TryGetValue($"reload_{bestN}_ads", out var adsClip) && !clips.ContainsKey("reload_ads"))
+        {
+            clips["reload_ads"] = adsClip;
+            if (!clips.ContainsKey("reload_empty_ads"))
+                clips["reload_empty_ads"] = adsClip;
+        }
+        if (!clips.ContainsKey("reload_fast") && clips.TryGetValue($"reload_{bestN}_fast", out var fastClip))
+        {
+            clips["reload_fast"] = fastClip;
+            if (!clips.ContainsKey("reload_empty_fast"))
+                clips["reload_empty_fast"] = fastClip;
+            if (clips.TryGetValue($"reload_{bestN}_fast_ads", out var fastAdsClip) && !clips.ContainsKey("reload_fast_ads"))
+            {
+                clips["reload_fast_ads"] = fastAdsClip;
+                if (!clips.ContainsKey("reload_empty_fast_ads"))
+                    clips["reload_empty_fast_ads"] = fastAdsClip;
+            }
+        }
+    }
+
+    [GeneratedRegex(@"^reload_(\d+)$", RegexOptions.IgnoreCase)] private static partial Regex NumberedReload();
+
+    [GeneratedRegex("^(raise|pullout|drop|putaway|selectsemi|ads_up|ads_down|gl_togrenade|gl_fromgrenade|gl_raise|gl_drop)")] private static partial Regex StartAlias();
     [GeneratedRegex("^ik_(in|out)_start_(left|right)_hand$")] private static partial Regex IkHand();
     [GeneratedRegex("^viewmodel_(small|medium|large)$")] private static partial Regex Rattle();
     [GeneratedRegex("\\$definebone \"([^\"]+)\"")] private static partial Regex DefineBoneName();

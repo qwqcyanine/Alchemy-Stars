@@ -33,4 +33,5 @@ public partial class QcGeneratorView : UserControl
     private void RemoveAttachmentClick(object? sender, RoutedEventArgs e) => ViewModel.RemoveQcAttachment();
     private async void GenerateClick(object? sender, RoutedEventArgs e) => await ViewModel.GenerateQcAsync();
     private async void GenerateAttachmentPackClick(object? sender, RoutedEventArgs e) => await ViewModel.GenerateAttachmentPackAsync();
+    private async void DumpAnimNotesClick(object? sender, RoutedEventArgs e) => await ViewModel.DumpQcAnimNotesAsync();
 }
